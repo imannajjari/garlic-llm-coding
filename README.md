@@ -16,7 +16,7 @@ Garlic LLM is a homebrew app for the PlayStation 4. It runs [Qwen3.5-9B](https:/
 > - **Work under way on faster long-context decode** (the attention kernels: the per-layer global flush removed, q cached per wave, wider tiles — see [PLAN.md](PLAN.md), phase 2).
 > - **Docs for API use**: [docs/opencode-setup.md](docs/opencode-setup.md) (OpenCode and other OpenAI clients: timeouts, caches, concurrency, tunables) and [docs/code-review.md](docs/code-review.md) (the review rules this fork follows).
 >
-> [PLAN.md](PLAN.md) is the plan and its status. Everything the upstream README describes (voice, dictation, Python, the 27B, the web chat) still works in the normal builds; only `--coding` drops those, by design.
+> [PLAN.md](PLAN.md) is the plan and its status: phase 0 (the fork) and phase 1 (the coding build, `build_chat.py --coding`) are implemented and committed; phase 2 (faster long-context attention kernels) is under way; the numbers above are from `pc/budget_9b.py --coding`, and an open PR upstream (#55, for the 4B build) independently measured the same memory recipe on a base PS4 (128 MiB of flexible memory → a 4974 MiB engine block). Everything the upstream README describes (voice, dictation, Python, the 27B, the web chat) still works in the normal builds; only `--coding` drops those, by design.
 
 ![Garlic LLM answering a question on a PS4](docs/chat.png)
 
