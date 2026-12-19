@@ -560,6 +560,9 @@ int spec_init(Engine* e, const char* dir);
 int spec_load(Engine* e, uint64_t base, uint64_t size, int start);
 void spec_unload(Engine* e);
 int spec_active(const Engine* e);
+// The bytes a loaded head took of [base, base + size) (engine_spec.inc; the coding build puts the head in the
+// engine block's free memory and moves eng.next past it with this)
+uint64_t spec_used(void);
 // The head follows the conversation from pos on, without what its cache holds of the positions before (engine.c)
 void spec_follow(Engine* e, int pos);
 // One cycle: feeds tok (drawn last, at pos) and the draft's tokens, keeps what the exact acceptance keeps (out[0..*n_out),

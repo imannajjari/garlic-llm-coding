@@ -2,6 +2,10 @@
 
 Run: python build_chat.py           -> build/chat/IV0000-PSAI00001_00-PS4LOCALAICHAT01.pkg ("Garlic LLM 9B", Qwen3.5-9B)
      python build_chat.py --4b      -> "Garlic LLM 4B" (PSAI00002), a second app that installs next to the first
+     python build_chat.py --coding  -> "Garlic LLM coding" (PSAI00003): the slim 9B for API use (GARLIC_CODING) —
+                                       no dictation, no voice, no Python: their RAM and GPU memory go to the model
+                                       and the KV cache, and the API's state copies live in a buffer of their own
+                                       (api_run.inc), with FLEX_MIB_CODING of flexible memory
      python build_chat.py --27b     -> "Garlic LLM 27B" (PSAI00027): Ternary Bonsai 2.5 27B (chat/assets_27b,
                                        pc/convert_27b.py), without voice or dictation (GARLIC_27B), with
                                        FLEX_MIB_27B of flexible memory: everything else goes to the model
@@ -44,14 +48,21 @@ OUT = ROOT / "build" / "chat"
 PKGDIR = OUT / "pkg"
 B27 = "--27b" in sys.argv
 DUAL = "--dual" in sys.argv
+CODING = "--coding" in sys.argv
 if DUAL and (B27 or "--4b" in sys.argv):
     sys.exit("--dual is the package with the 9B and the 27B: not with --27b or --4b")
+if CODING and (B27 or DUAL or "--4b" in sys.argv):
+    sys.exit("--coding is the slim 9B for API use: not with --27b, --dual or --4b")
 if "--4b" in sys.argv:
     TITLE, VERSION, TITLE_ID, SUFFIX = "Garlic LLM 4B", "1.17", "PSAI00002", "02"
     REMOTE = "/data/pkg/Garlic-LLM-4B.pkg"
 elif B27:
     TITLE, VERSION, TITLE_ID, SUFFIX = "Garlic LLM 27B", "1.23", "PSAI00027", "27"
     REMOTE = "/data/pkg/Garlic-LLM-27B.pkg"
+elif CODING:
+    # the coding build: its own title, so it installs next to the 9B (change TITLE_ID/SUFFIX if 03 is taken)
+    TITLE, VERSION, TITLE_ID, SUFFIX = "Garlic LLM coding", "1.22", "PSAI00003", "03"
+    REMOTE = "/data/pkg/Garlic-LLM-coding.pkg"
 else:
     # the 9B alone is "Garlic LLM 9B"; the package with both, which takes its place under the same title ID, is the
     # plain "Garlic LLM": the home screen's name says which one is installed
@@ -62,6 +73,8 @@ if "--test" in sys.argv:
     REMOTE = "/data/pkg/Garlic-LLM-test.pkg"
     if B27:   # (its own test title, so the 9B's test app stays installed)
         TITLE_ID, SUFFIX, REMOTE = "PSAI00029", "29", "/data/pkg/Garlic-LLM-27B-test.pkg"
+    if CODING:   # (and so the coding build's package is not overwritten by its test)
+        TITLE_ID, SUFFIX, REMOTE = "PSAI00030", "30", "/data/pkg/Garlic-LLM-coding-test.pkg"
 FULL = "--full" in sys.argv
 # Flexible memory declared in the program (MiB), or None for the kernel's defaults (448 MiB flexible, no extended
 # memory). The 9B keeps the 448 MiB it always had: the dictation's weights (Parakeet or Nemotron, ~339 MiB), which
@@ -73,6 +86,11 @@ FLEX_MIB_9B = 448
 # embedding row cache) and Python's heap and stack (16 + 8 MiB; pyrun.c tries smaller heaps if they are not free). Each
 # MiB less here is one more for the model (pc/budget_27b.py); the boot log says how much is left free.
 FLEX_MIB_27B = 64
+# The coding build: no dictation, no voice, no Python (GARLIC_CODING): its flexible memory is malloc's (~80 MiB:
+# fonts, tokenizer, dictionaries, the conversation's metadata) and the API's state copy (~50 MiB, api_run.inc).
+# What is saved here is direct memory for the model and the KV cache (chat/mem/mem_param.c): every MiB less is one
+# MiB more there.
+FLEX_MIB_CODING = 128
 # The package with both: one memory split for the two programs. The system sets it from eboot.bin (the 9B's) when the
 # app starts, and a program started in another's place keeps it (measured: the 27B's own 64 MiB were ignored and it
 # had the 9B's 4654 MiB of GPU memory). With 112 MiB, measured on a base PS4: the 9B uses 4905 of 4990 MiB of GPU
@@ -81,13 +99,16 @@ FLEX_MIB_27B = 64
 # MTP head, and leaves 63 MiB of system RAM.
 DUAL_FLEX = 112
 FLEX_MIB = next((int(a.split("=", 1)[1]) for a in sys.argv if a.startswith("--flex=")),
-                None if "--4b" in sys.argv else FLEX_MIB_27B if B27 else DUAL_FLEX if DUAL else FLEX_MIB_9B) or None
+                None if "--4b" in sys.argv else FLEX_MIB_27B if B27 else DUAL_FLEX if DUAL
+                else FLEX_MIB_CODING if CODING else FLEX_MIB_9B) or None
 # the weights of the all-in-one package (the names the .idx files give, see weights_locate)
 FULL_MODELS = (["qwen3.5-4b-q4i.bin"] if "--4b" in sys.argv else ["qwen3.5-9b-q4s.bin", "qwen3.5-9b-mtp.bin"]) +     ["parakeet-v3-q4i.bin", "nemotron-3.5-asr-q4i.bin", "chatterbox-t3.bin", "chatterbox-s3gen-mf.bin"]
 # The 27B: its weights, and the dictation's (loaded on demand while the user dictates, chat/engine_asr27.inc)
 FULL_27B = ["bonsai-2.5-27b-t1.bin", "parakeet-v3-q4i.bin", "nemotron-3.5-asr-q4i.bin"]
 if B27:
     FULL_MODELS = FULL_27B
+if CODING:   # (the model and its MTP head only: the coding build reads no voice or dictation files)
+    FULL_MODELS = ["qwen3.5-9b-q4s.bin", "qwen3.5-9b-mtp.bin"]
 if DUAL:
     FULL_MODELS += [m for m in FULL_27B if m not in FULL_MODELS]
 # The 27B's own files in the package with both (assets/27b): its model's, and the dictation's index and vocabulary,
@@ -96,6 +117,9 @@ DUAL_27B_SHARED = ["asr.idx", "asr_nm.idx", "asr_vocab.bin", "asr_nm_vocab.bin"]
 # The 27B mode's package leaves out the voice's files (they would never be read). The dictation's index and vocabulary
 # stay: the 27B loads the dictation model while the user dictates (chat/engine_asr27.inc)
 NOT_27B = ["t3*", "s3g*", "tts_tok.bin", "ru_stress.bin", "ja_kana.bin"]
+# The coding build leaves out everything its program never reads: the voice's and the dictation's files (no asr_init,
+# no T3, no S3Gen) and MicroPython's modules (pyrun.c is not even compiled: GARLIC_CODING)
+NOT_CODING = NOT_27B + ["asr*", "py"]
 CONTENT_ID = f"IV0000-{TITLE_ID}_00-PS4LOCALAICHAT{SUFFIX}"
 # BODY_NOTE: PkgTool sizes the PlayGo chunk hashes (4 bytes per 64 KiB of package) before it rounds the package body
 # (icon0.png, pic1.png, param.sfo and the PKG's own tables, about 153 KB) up to 512 KiB, and it counts the body without
@@ -129,7 +153,10 @@ def compile_all(b27=B27, flex=FLEX_MIB, lean="--no-lean" not in sys.argv, objdir
     config = max(p.stat().st_mtime for p in (ROOT / "chat" / "py").glob("*.h"))
     jobs = []
     for src in SOURCES:
-        model = ["-DGARLIC_4B"] if "--4b" in sys.argv else ["-DGARLIC_27B"] if b27 else []
+        if CODING and src.stem == "pyrun":
+            continue   # (the coding build runs no Python: main.c's py_ code is compiled out with it)
+        model = (["-DGARLIC_4B"] if "--4b" in sys.argv else ["-DGARLIC_27B"] if b27
+                 else ["-DGARLIC_CODING"] if CODING else [])
         if b27 and lean:
             model.append("-DGARLIC_LEAN")
         if flex:
@@ -137,7 +164,7 @@ def compile_all(b27=B27, flex=FLEX_MIB, lean="--no-lean" not in sys.argv, objdir
         jobs.append((src, objdir / (src.stem + ".o"), [*b.CFLAGS, *MP_FLAGS[:2], *model], True))
     if flex:
         jobs.append((MEM_PARAM, objdir / "mem_param.o", [*b.CFLAGS, f"-DFLEX_MIB={flex}"], True))
-    for src in MP_SOURCES:
+    for src in ([] if CODING else MP_SOURCES):
         obj = mpdir / ("mp_" + src.parent.name + "_" + src.stem + ".o")
         fresh = obj.exists() and obj.stat().st_mtime > max(src.stat().st_mtime, config)
         jobs.append((src, obj, [*b.CFLAGS, *MP_FLAGS], not fresh))
@@ -283,7 +310,8 @@ def main():
     (PKGDIR / "sce_sys" / "about").mkdir(parents=True)
     (PKGDIR / "sce_module").mkdir()
     shutil.copytree(ROOT / "chat" / "assets", PKGDIR / "assets",
-                    ignore=shutil.ignore_patterns("__pycache__", *(NOT_27B if B27 else [])))
+                    ignore=shutil.ignore_patterns("__pycache__", *(NOT_27B if B27 else []),
+                                                  *(NOT_CODING if CODING else [])))
     # the 9B: kernels.bin (chat_lab.cl), model.idx, mtp.idx; the 4B: model.idx (its kernels.bin is chat/assets');
     # the 27B: kernels.bin (q27.cl), model.idx
     for f in (ROOT / "chat" / ("assets_4b" if "--4b" in sys.argv else "assets_27b" if B27 else "assets_9b")).iterdir():

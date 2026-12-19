@@ -625,6 +625,19 @@ static int encode_into(uint32_t* ids, int n, int max, const char* text) { return
 // goes past it keeps its reasoning in the conversation. The system prompt's saved state is in the same place: a new
 // conversation after a thought turn reads the instructions again.
 
+// The coding build (GARLIC_CODING) runs no Python and keeps no dictation or voice: their memory went to the model
+// and the KV cache. The API's state copies (its snapshot, the conversation on the disk, the think copy below) then
+// live in a buffer of their own, in flexible memory, sized to the engine's state (api_scratch_alloc, api_run.inc,
+// called after the model loads). The other builds use the dictation's work memory, as they always did.
+#ifdef GARLIC_CODING
+static uint64_t api_scratch, api_scratch_end;
+#define API_SCRATCH api_scratch
+#define API_SCRATCH_OK() (api_scratch && api_scratch_end - api_scratch >= engine_state_size(&eng))
+#else
+#define API_SCRATCH eng.asr.ws_begin
+#define API_SCRATCH_OK() (eng.asr.ws_end && eng.asr.ws_end - eng.asr.ws_begin >= engine_state_size(&eng))
+#endif
+
 static void think_config(void) {
     think_cap = THINK_CAPS[set_think];   // (Settings > Conversation; the test file below goes over it)
     size_t sz;
@@ -647,9 +660,18 @@ static void think_config(void) {
         say("thinking (R3): up to %d tokens; no place for the state copy: the reasoning will stay in the history",
             think_cap);
 #else
-    uint64_t need = engine_state_size(&eng), have = eng.asr.ws_end ? eng.asr.ws_end - eng.asr.ws_begin : 0;
-    say("thinking (R3): up to %d tokens; the state copy takes %.2f of the %.2f MiB of dictation work memory%s", think_cap,
-        need / 1048576.0, have / 1048576.0, need <= have ? "" : ": NO ROOM, the reasoning will stay in the history");
+    uint64_t need = engine_state_size(&eng), have = 0;
+    const char* where;
+#ifdef GARLIC_CODING
+    have = api_scratch ? api_scratch_end - api_scratch : 0;
+    where = "the API's state buffer";
+#else
+    have = eng.asr.ws_end ? eng.asr.ws_end - eng.asr.ws_begin : 0;
+    where = "dictation work memory";
+#endif
+    say("thinking (R3): up to %d tokens; the state copy takes %.2f of the %.2f MiB of %s%s", think_cap,
+        need / 1048576.0, have / 1048576.0, where, need <= have ? "" : ": NO ROOM, the reasoning will stay in the "
+        "history");
 #endif
 }
 
@@ -681,10 +703,10 @@ static int think_save(int at) {
 #else
     (void)at;
     uint64_t need = engine_state_size(&eng);
-    if (!eng.asr.ws_end || eng.asr.ws_end - eng.asr.ws_begin < need) return 0;
+    if (!API_SCRATCH_OK()) return 0;
     api_snap_n = 0;   // (the same memory)
     double t0 = now();
-    if (engine_state_copy(&eng, eng.asr.ws_begin, 1)) {
+    if (engine_state_copy(&eng, API_SCRATCH, 1)) {
         say("thinking: state copy failed (%s): the reasoning stays in the history", eng.error);
         return 0;
     }
@@ -830,7 +852,7 @@ static void think_finish(void) {
     }
     if (engine_park_load(&eng)) show_error(eng.error);
 #else
-    if (engine_state_copy(&eng, eng.asr.ws_begin, 0)) show_error(eng.error);
+    if (engine_state_copy(&eng, API_SCRATCH, 0)) show_error(eng.error);
 #endif
     say("thinking: reasoning taken out of the history: back to position %d (from %d) in %.1f ms; %d tokens to read again",
         think_pos0, pos, (now() - t0) * 1e3, hist_n);
@@ -1940,6 +1962,7 @@ static int py_keyboard(char* out, int max) {
     return keyboard_ex(out, max, 0, 1);
 }
 
+#ifndef GARLIC_CODING   // (the coding build compiles no Python: pyrun.c is not built either)
 // Python's heap straight from the system (flexible memory) and back with munmap after each run: with malloc / free
 // the process would keep it.
 // With the 9B the heap and the thread's stack are in the dictation weights' memory instead, which stays mapped while
@@ -2043,6 +2066,7 @@ static void run_python_once(void) {
         }
     }
 }
+#endif   // (GARLIC_CODING: no Python)
 
 // With the 9B, the dictation weights take 338 MiB of system memory, which leaves too little for Python's thread (8 MiB
 // of stack) and heap (up to 64 MiB). They are released while the program runs (run_python), and a thread reads them
@@ -2079,6 +2103,7 @@ static void asr_wait(void) {
     if (asr_th_made) scePthreadJoin(asr_th, NULL), asr_th_made = 0;
 }
 
+#ifndef GARLIC_CODING   // (the coding build runs no Python)
 static void run_python(void) {
     api_snap_n = 0;   // (the program borrows the dictation's memory)
     asr_wait();   // (a reload still running from the last program)
@@ -2093,6 +2118,7 @@ static void run_python(void) {
     py_lent = NULL, py_lent_size = 0;
     asr_reload_bg();   // (it first gives back the screen copies the run may have taken)
 }
+#endif
 
 // ---- voice mode: hold Square, talk, Garlic answers; only its words are on screen -----------------------------------
 
@@ -2228,6 +2254,21 @@ static void show_voice(int state) { vs_publish(state == VM_THINK, 0, 0); }
 static int spec_lent;
 
 static void spec_lend(void) {
+#ifdef GARLIC_CODING
+    // (the coding build has no T3 whose weights memory the head could live in: the head takes the engine block's
+    // free memory — the tail the 9B keeps for the voice and the dictation — and eng.next moves past it, so nothing
+    // else takes that place. Without room for it, decoding runs without the head.)
+    if (spec_lent) return;
+    uint64_t base = ((uint64_t)(uintptr_t)eng.mem + eng.next + 255) & ~255ull;
+    uint64_t size = eng.mem_size - base;
+    if (size < (96ull << 20)) return;   // (too little for the head and a margin: decoding runs without it)
+    if (spec_load(&eng, base, size, pos) == 0) {   // (it follows the conversation from here)
+        spec_lent = 1;
+        spec_epoch++;   // (its cache starts again: what the saved system prompt state had of it is gone)
+        eng.next += (spec_used() + 255) & ~255ull;
+        say("spec: MTP head in the engine block's free memory (%u MiB taken)", (unsigned)(spec_used() >> 20));
+    }
+#else
     if (spec_lent || !eng.t3.ready) return;
     double t0 = now();
     if (spec_load(&eng, eng.t3.model, eng.t3.gpu_size, pos) == 0) {   // (it follows the conversation from here)
@@ -2235,6 +2276,7 @@ static void spec_lend(void) {
         spec_epoch++;   // (its cache starts again: what the saved system prompt state had of it is gone)
         say("spec: MTP head in T3's memory in %.2f s (following the conversation from position %d)", now() - t0, pos);
     }
+#endif
 }
 #endif
 
@@ -2682,14 +2724,19 @@ static void conv_test(void) {
     free(f);
     int n = atoi(num) > 0 ? atoi(num) : 2048;
     uint32_t per = engine_conv_pos_bytes(&eng);
-    uint64_t st = engine_state_size(&eng), ws = eng.asr.ws_end ? eng.asr.ws_end - eng.asr.ws_begin : 0;
+    uint64_t st = engine_state_size(&eng), ws = 0;
+#ifdef GARLIC_CODING
+    ws = api_scratch ? api_scratch_end - api_scratch : 0;
+#else
+    ws = eng.asr.ws_end ? eng.asr.ws_end - eng.asr.ws_begin : 0;
+#endif
     if (!per || ws < st || n < 64 || n + 32 > (int)eng.ctx_limit || n > API_IDS) {
         say("conversation on the disk, test: not run (%u bytes of cache per position, %u MiB of work memory for a "
             "state of %u MiB, %d tokens in a context of %u)", per, (unsigned)(ws >> 20), (unsigned)(st >> 20), n,
             eng.ctx_limit);
         return;
     }
-    void* state = (void*)(uintptr_t)eng.asr.ws_begin;
+    void* state = API_SCRATCH_OK() ? (void*)(uintptr_t)API_SCRATCH : NULL;
     int k = 0;
     for (int line = 1; k < n; line++) {   // (a text that does not repeat: numbered lines)
         char text[96];
@@ -2704,7 +2751,7 @@ static void conv_test(void) {
     for (int at = 0; at < n && !bad; at += 256)
         bad = engine_run(&eng, api_ids + at, n - at < 256 ? n - at : 256, at, 0.0f, 1, &next);
     double t_read = now() - t0;
-    if (!bad) bad = engine_state_copy(&eng, eng.asr.ws_begin, 1);
+    if (!bad) bad = engine_state_copy(&eng, API_SCRATCH, 1);
     for (int i = 0; i < 16 && !bad; i++) {
         ref[i] = next;
         bad = engine_run(&eng, &ref[i], 1, n + i, 0.0f, 1, &next);
@@ -2743,7 +2790,7 @@ static void conv_test(void) {
     t0 = now();
     bad = conv_load(&c, 0, state, engine_conv_runs, &eng);
     engine_conv_loaded(&eng, n);
-    if (!bad) bad = engine_state_copy(&eng, eng.asr.ws_begin, 0);
+    if (!bad) bad = engine_state_copy(&eng, API_SCRATCH, 0);
     double t_load = now() - t0;
     for (int i = 0; i + 1 < 16 && !bad; i++) {   // the same tokens again: each draws the one that followed it
         bad = engine_run(&eng, &ref[i], 1, n + i, 0.0f, 1, &next);
@@ -3082,6 +3129,9 @@ int main(void) {
     // loads it (engine_spec27.inc).
 #ifdef GARLIC_27B
     eng_tail_mb = 0;
+#elif defined(GARLIC_CODING)
+    eng_tail_mb = 0;   // (nothing loads after the model: no T3, no dictation — the 376 MiB the 9B keeps for them go
+                       // to the KV cache: the 64K context fits where the 9B's would fall back to a smaller one)
 #else
     eng_tail_mb = 376;
 #endif
@@ -3109,6 +3159,10 @@ int main(void) {
         eng.whole && eng.blk2 ? "dictation on demand (it takes memory the model lends while the user dictates)"
                               : "no dictation (on demand it takes the whole model in its two blocks)",
         spec_active(&eng) ? "on" : "off", (unsigned)((eng.mem_size - eng.next) >> 20));
+#elif defined(GARLIC_CODING)
+    api_scratch_alloc(&eng);   // (the API's state copies: flexible memory, sized to the engine's state)
+    say("coding mode: no voice, no dictation, no Python; their memory went to the model and the KV cache; "
+        "GPU memory free %u MiB", (unsigned)((eng.mem_size - eng.next) >> 20));
 #else
     if (t3_init(&eng, ASSETS) == 0) {   // text to speech, first half (Chatterbox T3)
         say("T3 ready; GPU memory used %u of %u MiB", (unsigned)(eng.next >> 20),
@@ -3129,7 +3183,7 @@ int main(void) {
     else say("spec: no MTP head (mtp.idx, the q4s model or a kernel missing)");
 #endif
     kv_split_test();
-#ifndef GARLIC_27B
+#if !defined(GARLIC_27B) && !defined(GARLIC_CODING)
     tts_boot();
 #endif
     size_t flex1 = 0;
@@ -3210,21 +3264,29 @@ int main(void) {
             }
             prev = read_buttons();
         } else if (pressed & ORBIS_PAD_BUTTON_L1) {
-#ifdef GARLIC_27B
-            toast(S_ASR_OFF);   // (the 27B mode has no voice: its memory went to the model)
+#if defined(GARLIC_27B) || defined(GARLIC_CODING)
+            toast(S_ASR_OFF);   // (no voice mode: the 27B's memory went to the model, the coding build's to the KV cache)
 #else
             api_console_busy(1);
             voice_mode();
             prev = read_buttons();
 #endif
         } else if ((pressed & ORBIS_PAD_BUTTON_R1) && code_msg() >= 0) {
+#ifdef GARLIC_CODING
+            toast(S_PY_UNAVAILABLE);   // (the coding build runs no Python: its memory went to the model)
+#else
             api_console_busy(1);
             run_python();
             prev = read_buttons();
+#endif
         } else if (pressed & ORBIS_PAD_BUTTON_SQUARE) {
+#ifdef GARLIC_CODING
+            toast(S_ASR_OFF);   // (the coding build has no dictation: its memory went to the model)
+#else
             api_console_busy(1);
             push_to_talk();
             prev = read_buttons();
+#endif
         } else if (pressed & ORBIS_PAD_BUTTON_TRIANGLE) {
             msgs_clear();
             pos = 0;

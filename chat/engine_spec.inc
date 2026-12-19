@@ -66,6 +66,7 @@ typedef struct {
     uint32_t nd;                  // draft rows: the first nd rows of lm_head (the most frequent tokens)
     Tensor t[MT_N];
     uint64_t base, size;          // the lent memory (T3's weights)
+    uint64_t used;                // the bytes the layout took of it (spec_used; main.c's coding build)
     uint64_t model, table, kc, vc, tq_split;
     uint64_t E, Hc, X, x, xn, O, att, Q, L, raw, xs, st;
     const GpuKernel *k_emb, *k_draft, *k_accept, *k_convv, *k_commit, *k_deltav, *k_copyg, *k_rmsg;
@@ -286,7 +287,7 @@ int spec_load(Engine* e, uint64_t base, uint64_t size, int start) {
         return -1;
     }
     if (own) e->row_nd_ok = 1;
-    s->base = base, s->size = size;
+    s->base = base, s->size = size, s->used = need;
     {   // the head's matrix shapes and the draft's rows of lm_head, for the SWAR variants (once)
         Tensor d = e->t[e->head_idx];
         d.rows = s->nd;
@@ -318,6 +319,8 @@ void spec_unload(Engine* e) {
 }
 
 int spec_active(const Engine* e) { (void)e; return g_spec.ready && g_spec.on && g_spec.kmax > 0; }
+
+uint64_t spec_used(void) { return g_spec.used; }
 
 // A new conversation (engine_reset): from position 0 every pair goes into the head's cache.
 static void spec_reset(Engine* e) {

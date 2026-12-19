@@ -592,13 +592,30 @@ static int api_turn(int n, int think, const ChatRequest* cr, Sb* forced, int* he
 }
 
 // Whether the state after head positions can be kept
+#ifdef GARLIC_CODING
+// The coding build has no dictation memory: the state copies (the snapshot below, the conversation on the disk,
+// the think copy in main.c) live in api_scratch (main.c), flexible memory sized to the engine's state, mapped by
+// api_scratch_alloc after the model loads. The other builds use the dictation's work memory, as they always did.
+static void api_scratch_alloc(Engine* e) {
+    uint64_t need = (engine_state_size(e) + 0xFFFFull) & ~0xFFFFull;
+    void* p = NULL;
+    if (sceKernelMapFlexibleMemory(&p, (size_t)need, 0x33, 0)) {
+        say("api: no flexible memory for the state copy (%llu MiB): prompts will be read whole",
+            (unsigned long long)(need >> 20));
+        return;
+    }
+    api_scratch = (uint64_t)(uintptr_t)p, api_scratch_end = api_scratch + need;
+    say("api: the state copy (%llu MiB) is in flexible memory at 0x%08llx", (unsigned long long)(need >> 20),
+        (unsigned long long)api_scratch);
+}
+#endif
+
 static int api_can_snap(int head) {
 #ifdef GARLIC_27B
     return eng.qwen35 && engine_park_room(&eng, head, NULL);
 #else
     (void)head;
-    uint64_t need = engine_state_size(&eng);
-    return eng.qwen35 && eng.asr.ws_end && eng.asr.ws_end - eng.asr.ws_begin >= need;
+    return eng.qwen35 && API_SCRATCH_OK();
 #endif
 }
 
@@ -728,7 +745,7 @@ static int api_copy_load(int tip) {
 #else
     if (tip && api_t_where == API_IN_FILE) return api_park_in(1, api_tip_n);
     if (tip) return api_can_tip() ? engine_state_copy(&eng, api_tip_buf(), 0) : -1;
-    return api_can_snap(0) ? engine_state_copy(&eng, eng.asr.ws_begin, 0) : -1;
+    return api_can_snap(0) ? engine_state_copy(&eng, API_SCRATCH, 0) : -1;
 #endif
 }
 
@@ -753,7 +770,7 @@ static void api_copy_save(int tip, int head, int where) {
     int bad = where == API_IN_PARK ? engine_park_save(&eng, head) : api_park_out(tip, head);
 #else
     int bad = where == API_IN_FILE ? api_park_out(1, head)
-                                   : engine_state_copy(&eng, tip ? api_tip_buf() : eng.asr.ws_begin, 1);
+                                   : engine_state_copy(&eng, tip ? api_tip_buf() : API_SCRATCH, 1);
 #endif
     api_tip_n = 0;
     if (tip) {   // (its ids begin with the question's copy's, which the prompt began with)
@@ -849,9 +866,9 @@ static int api_conv_use(int n, int head, int beyond) {
     int slot = conv_find(&api_conv, api_ids, (uint32_t)n, (uint32_t)head, &at);
     if (slot < 0 || (int)at <= beyond || (int)at < api_conv_min) return 0;
     double t0 = now();
-    int bad = conv_load(&api_conv, slot, (void*)(uintptr_t)eng.asr.ws_begin, engine_conv_runs, &eng);
+    int bad = conv_load(&api_conv, slot, (void*)(uintptr_t)API_SCRATCH, engine_conv_runs, &eng);
     engine_conv_loaded(&eng, (int)at);   // (also when it stopped half way: those positions were written)
-    if (!bad) bad = engine_state_copy(&eng, eng.asr.ws_begin, 0);
+    if (!bad) bad = engine_state_copy(&eng, API_SCRATCH, 0);
     if (bad) {
         say("api: %s", api_conv.note[0] ? api_conv.note : "the conversation kept on the disk could not be put back");
         return 0;
@@ -873,7 +890,7 @@ static void api_conv_keep(void) {
     double t0 = now();
     ConvSlot was[CONV_SLOTS_MAX];   // (what the slot written held: a turn more of its conversation only adds)
     memcpy(was, api_conv.slot, sizeof(was));
-    int r = conv_save(&api_conv, api_snap_ids, (uint32_t)api_snap_n, (const void*)(uintptr_t)eng.asr.ws_begin,
+    int r = conv_save(&api_conv, api_snap_ids, (uint32_t)api_snap_n, (const void*)(uintptr_t)API_SCRATCH,
                       engine_conv_runs, &eng);
     api_conv_n = api_snap_n;   // (kept or not: not tried again for the same copy)
     if (r == 0) {

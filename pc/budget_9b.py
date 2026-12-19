@@ -11,6 +11,9 @@ screen copies, 32 left to the system's dialogs, up to 2 lost to the 2 MiB steps 
 
   python budget_9b.py              -> the tables (markdown)
   python budget_9b.py --ext=384    -> another size of the second block (MiB)
+  python budget_9b.py --coding     -> the coding build (build_chat.py --coding, GARLIC_CODING): no T3, no dictation,
+                                      FLEX_MIB_CODING of flexible memory, eng_tail_mb 0 (main.c), the MTP head in the
+                                      block's free memory (spec_lend) and the API's state copy in flexible memory
 """
 
 import struct
@@ -21,13 +24,17 @@ MIB = 1 << 20
 HERE = Path(__file__).resolve().parent
 ASSETS = HERE.parent / "chat" / "assets_9b"
 
-APP_TOTAL, KERNEL_FLEX, FLEX = 5248, 64, 448
+CODING = "--coding" in sys.argv
+APP_TOTAL, KERNEL_FLEX = 5248, 64
+FLEX = 128 if CODING else 448      # build_chat.py: FLEX_MIB_CODING (the coding build) / FLEX_MIB_9B
 FRAMEBUFFERS, SCREEN_POOL, DIALOG_MARGIN, STEP_SLACK = 16, 32, 32, 2
-BLOCK = APP_TOTAL - KERNEL_FLEX - FLEX - FRAMEBUFFERS - SCREEN_POOL - DIALOG_MARGIN - STEP_SLACK   # 4654
-T3_MIB = 321.0          # measured: the voice's first half, loaded after the model (its weights: 273 MiB, lent to the
-T3_LENT = 273.0         #   MTP head while there is no voice mode)
-DICT_MIB = 55.0         # measured: the dictation's work memory (it also holds "Pensar"'s / the API's state copy)
-TAIL_MIB = 376          # main.c eng_tail_mb: what must stay free after the model for those two
+BLOCK = APP_TOTAL - KERNEL_FLEX - FLEX - FRAMEBUFFERS - SCREEN_POOL - DIALOG_MARGIN - STEP_SLACK   # 4654 / 4974
+T3_MIB = 0.0 if CODING else 321.0  # measured: the voice's first half, loaded after the model (its weights: 273 MiB,
+T3_LENT = 273.0                    #   lent to the MTP head while there is no voice mode; the coding build has no T3)
+DICT_MIB = 0.0 if CODING else 55.0 # measured: the dictation's work memory (it also holds "Pensar"'s / the API's
+                                   #   state copy; the coding build's copy is api_scratch, in flexible memory)
+TAIL_MIB = 0 if CODING else 376    # main.c eng_tail_mb: what must stay free after the model for those two (the
+                                   #   coding build keeps none: the free memory goes to the KV cache and the head)
 MEASURED_32K = 4228.0   # GPU memory used when the model is ready, 32K, no second block
 PF_ROWS, STEPS, ATT_BLOCK = 32, 40, 64
 DCB = KARGS = 4 * MIB
@@ -177,7 +184,9 @@ def main():
         print(f"| {k} | " + " | ".join(f(r[k]) if k in r else "—" for r, _, _ in res) + " |")
     tot = [sum(r.values()) + corr for r, _, _ in res]
     print("| **modelo listo** (con la corrección) | " + " | ".join(f"**{f(t)}**" for t in tot) + " |")
-    print(f"| voz (T3) + trabajo del dictado | " + " | ".join(f(T3_MIB + DICT_MIB) for _ in cols) + " |")
+    voz = ("— (el build de coding no carga ninguno) |" * len(cols)).rstrip(" |") if CODING \
+        else " | ".join(f(T3_MIB + DICT_MIB) for _ in cols)
+    print(f"| voz (T3) + trabajo del dictado | {voz} |")
     free = [BLOCK - t - T3_MIB - DICT_MIB for t in tot]
     print("| **libre en el bloque del motor** | " + " | ".join(f"**{f(x, True)}**" for x in free) + " |")
     print("| pesos en el segundo bloque | " + " | ".join(f"{f(m)} ({n} tensores)" if n else "—" for _, m, n in res) + " |")
@@ -204,15 +213,20 @@ def main():
     print(f"| Libre hoy a 32K | {f(free[0], True)} |")
     print(f"| **Libre a 64K con todo lo anterior** | **{f(free[0] + left, True)}** |")
     h32, h64, h64t = head_mib(s, 32768, True), head_mib(s, 65536, False), head_mib(s, 65536, True)
-    print(f"\nLa cabeza MTP vive en la memoria prestada de la voz ({T3_LENT:.0f} MiB): a 32K ocupa {h32:.0f}; a 64K "
+    where = ("la memoria libre del bloque del motor (spec_lend, con eng_tail_mb 0)" if CODING
+             else f"la memoria prestada de la voz ({T3_LENT:.0f} MiB)")
+    print(f"\nLa cabeza MTP vive en {where}: a 32K ocupa {h32:.0f}; a 64K "
           f"ocuparía {h64t:.0f} con su tabla dentro (no cabe) y ocupa {h64:.0f} con la tabla en el bloque del motor.")
-    print(f"\nUna copia del estado de la conversación: {st:.1f} MiB. El trabajo del dictado ({DICT_MIB:.0f} MiB) guarda "
-          f"una (la de «Pensar» y la de la API); el estado tras el prompt de sistema vive en el último bloque de 8192 "
-          f"posiciones de la caché hasta que una conversación llega ahí.")
-    print("\n### Sin dictado (no hecho; solo la cuenta)\n")
-    print("| Qué liberaría | MiB |\n|---|---:|")
-    print("| Memoria flexible (pesos del dictado; pasaría a ser memoria directa del motor) | 339 |")
-    print(f"| Memoria de GPU (trabajo del dictado; la copia del estado necesitaría otro sitio: {st:.1f}) | ~70 |")
+    print(f"\nUna copia del estado de la conversación: {st:.1f} MiB. "
+          + ("El build de coding la guarda en memoria flexible (api_scratch), no en GPU; " if CODING else
+             f"El trabajo del dictado ({DICT_MIB:.0f} MiB) guarda una (la de «Pensar» y la de la API); ")
+          + "el estado tras el prompt de sistema vive en el último bloque de 8192 "
+          "posiciones de la caché hasta que una conversación llega ahí.")
+    if not CODING:
+        print("\n### Sin dictado (no hecho; solo la cuenta)\n")
+        print("| Qué liberaría | MiB |\n|---|---:|")
+        print("| Memoria flexible (pesos del dictado; pasaría a ser memoria directa del motor) | 339 |")
+        print(f"| Memoria de GPU (trabajo del dictado; la copia del estado necesitaría otro sitio: {st:.1f}) | ~70 |")
 
 
 if __name__ == "__main__":
