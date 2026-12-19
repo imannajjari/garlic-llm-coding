@@ -10,6 +10,14 @@ Garlic LLM is a homebrew app for the PlayStation 4. It runs [Qwen3.5-9B](https:/
 
 > **Version 1.23.** Agents that chain tool calls through the API wait several times less, because each step reads only what is new: on a base PS4, 15 calls on the 9B spend 3 minutes reading instead of 17, and on the 27B 5 instead of 41. The 27B reads long prompts about a quarter faster, and the API gives `logprobs` and `cached_tokens`. Fixes: closing the 27B on a PS4 Pro with firmware 9.00 no longer shows an error; for standard PS4s that freeze after Garlic closes, Settings has *Quit Garlic* and an *Extra memory* switch; and the package with both models no longer gets stuck on a 27B that does not start. [Download it](#install) and tell me how it went in an [issue](https://github.com/leonardo-alegria/garlic-llm/issues). This page describes 1.23, and what is new in 1.21, 1.22 or 1.23 says so.
 
+> **This repository is a fork** of [leonardo-alegria/garlic-llm](https://github.com/leonardo-alegria/garlic-llm) (version 1.22, GPLv3 — all credit to its author; the upstream project's pages, issues and downloads are untouched by this fork). It exists for one purpose: **running the 9B as a coding model on the PS4 through its OpenAI-compatible API, with the largest context and the fastest long-context decode the console allows**. What the fork changes so far:
+>
+> - **A `--coding` build** (`python build_chat.py --coding`, `GARLIC_CODING`, installs as its own app "Garlic LLM coding" next to the 9B): no dictation, no voice, no Python. Their memory — ~338 MiB of system RAM (the dictation's weights) and the ~376 MiB GPU tail (T3 + the dictation's work memory) — goes to the model and the KV cache instead: 64K of context where the 9B falls back to a smaller one, and the MTP speculative head stays on, living in the engine block's free memory. The API's state copies get a buffer of their own (`api_scratch`) instead of the dictation's work memory. `pc/budget_9b.py --coding` prints the numbers (+746 MiB free at 32K without the second block; 64K + MTP with it).
+> - **Work under way on faster long-context decode** (the attention kernels: the per-layer global flush removed, q cached per wave, wider tiles — see [PLAN.md](PLAN.md), phase 2).
+> - **Docs for API use**: [docs/opencode-setup.md](docs/opencode-setup.md) (OpenCode and other OpenAI clients: timeouts, caches, concurrency, tunables) and [docs/code-review.md](docs/code-review.md) (the review rules this fork follows).
+>
+> [PLAN.md](PLAN.md) is the plan and its status. Everything the upstream README describes (voice, dictation, Python, the 27B, the web chat) still works in the normal builds; only `--coding` drops those, by design.
+
 ![Garlic LLM answering a question on a PS4](docs/chat.png)
 
 ## What it does
