@@ -160,6 +160,7 @@ curl http://192.168.1.5:8080/v1/chat/completions \
 - The API passes your messages to the model as they are: it does not add Garlic's instructions.
 - If the screen shows `API · :8080`, the app could not read the console's address: it is in *Settings → Network → View Connection Status*.
 - To try a client without a console, [`tests/api_host/`](tests/api_host/) builds a server for Windows with this same API and a stand-in model that greets, calls tools and reads their results back. The first lines of its `server.c` say how to build and run it.
+- Measured 16K and 60K context tests (recall at several depths, prefix-cache reuse and read speed) are in [`docs/context-benchmark.md`](docs/context-benchmark.md); the repeatable script is [`docs/context_benchmark.py`](docs/context_benchmark.py).
 
 ## Use another model
 
