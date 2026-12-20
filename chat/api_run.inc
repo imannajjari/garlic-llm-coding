@@ -597,7 +597,9 @@ static int api_turn(int n, int think, const ChatRequest* cr, Sb* forced, int* he
 // the think copy in main.c) live in api_scratch (main.c), flexible memory sized to the engine's state, mapped by
 // api_scratch_alloc after the model loads. The other builds use the dictation's work memory, as they always did.
 static void api_scratch_alloc(Engine* e) {
-    uint64_t need = (engine_state_size(e) + 0xFFFFull) & ~0xFFFFull;
+    // (the MTP head loads after this, and engine_state_size then grows by the head's carry, hidden*4 — engine.c
+    //  adds it only once spec_carry() is set; the snap and pin buffers size it up front the same way, engine.c:762)
+    uint64_t need = (engine_state_size(e) + (uint64_t)e->hidden * 4 + 0xFFFFull) & ~0xFFFFull;
     void* p = NULL;
     if (sceKernelMapFlexibleMemory(&p, (size_t)need, 0x33, 0)) {
         say("api: no flexible memory for the state copy (%llu MiB): prompts will be read whole",

@@ -36,22 +36,72 @@ OpenOrbis, uploaded with `--upload`.
 
 ## Phase 0 — GitHub fork
 - [x] `gh repo create imannajjari/garlic-llm-coding --public` created; push main + branch `coding-ready`.
-- [ ] Work branch: `coding-ready`; commits per phase on that branch.
+- [x] Work branch: `coding-ready`; commits per phase on that branch.
+
+### Upstream PRs (survey, Dec 2026)
+None of the 4 open PRs on `leonardo-alegria/garlic-llm` will be merged into the fork:
+- **#55** (close-application fix + `EXT_ASK` for the 4B build) — independently measured the 128 MiB flex → 4974 MiB
+  block recipe on a base PS4 FW 12.02, which corroborates `FLEX_MIB_CODING`/`BLOCK`; not needed, since the coding
+  build still asks for the second block.
+- **#50** (web-chat model menu for the dual package) — irrelevant: the coding build has a single model.
+- **#40** (20K/24K without the second block, keeping voice) — superseded by the coding approach; huge diff with
+  binary kernels.bin.
+- **#25** (stripped /v1 build, MTP head in its own block, keepctx, hot-swap) — closest in spirit, but an old base,
+  huge conflicting diff and patch scripts; its MTP-in-own-block idea is already implemented better here via
+  `spec_lend` + `spec_used` in the engine block's free memory.
 
 ## Phase 1 — slim build (remove extra RAM/GPU)
 Goal: `build_chat.py --coding` (new flag, e.g. `GARLIC_CODING` / `GARLIC_SLIM`):
-- [ ] Remove dictation/ASR: drop the ~338 MiB flexible-RAM load at startup (asr/dictation paths in
-      main.c/settings.inc) → frees ~338 MiB of flexible RAM for larger KV or more direct memory.
-- [ ] Remove voice mode/TTS (S3Gen, `engine_kv_lend`, `voice_tts.inc`) and R1 Run Python
-      (`pyrun.c`, modules in `chat/assets/py`).
-- [ ] Drop unused assets from the PKG: `s3g_voice*.bin`, `asr_*`, `t3*`, `tts_tok.bin`, `ja_kana.bin`,
-      extra fonts (smaller PKG; not RAM, but faster uploads).
-- [ ] API-only cache defaults: smaller disk quota/reserve; `slots` suited to 64K.
-- [ ] Reallocate freed RAM: update `pc/budget_9b.py` with the new numbers and pin KV at **64K**
-      (64K kernels are built with `export_kernels_9b.py --blocks=8` → `kernels64.bin`).
-- [ ] Check `mem_param.c`: can FLEX_MIB be lowered now that flexible RAM is mostly free?
-- [ ] Keep the UI simple for the coding mode (no voice/py screens) — or leave it untouched if the
-      module removal is done cleanly with `#ifdef`s.
+- [x] Remove dictation/ASR: the coding build never calls `asr_start`/`t3_init` at boot and the dictation button
+      toasts instead — the ~338 MiB flexible-RAM load is gone (main.c boot `#elif defined(GARLIC_CODING)`).
+- [x] Remove voice mode/TTS (S3Gen, `engine_kv_lend`, `voice_tts.inc` stays compiled but dormant: its paths are
+      unreachable) and R1 Run Python: `pyrun.c` and the MicroPython sources are not compiled
+      (`build_chat.py compile_all`), and every `py_*`/`run_python` reference in main.c is inside a
+      `GARLIC_CODING` guard.
+- [x] Drop unused assets from the PKG (`NOT_CODING = NOT_27B + asr* + py`): `s3g_voice*.bin`, `s3g.idx`, `asr_*`,
+      `t3*`, `tts_tok.bin`, `ja_kana.bin`, `ru_stress.bin`, `chat/assets/py`. The fonts are NOT extra: ui.c loads
+      all six (font, bold, italic, small, big, mono), so nothing more to drop.
+- [ ] API-only cache defaults: smaller disk quota/reserve; `slots` suited to 64K. **Not done** — the defaults
+      (2 slots, 768 MiB quota, 1024 MiB reserve, api_run.inc) still work for the coding build; with 64K one long
+      conversation file is ~0.6 GiB (state 50 MiB + ~8 KiB/position of cache), so the quota holds ~1 full 64K
+      conversation; tune per console with /data/garlic_conv.txt rather than change the shipped defaults blindly.
+- [x] Reallocate freed RAM: `pc/budget_9b.py --coding` (BLOCK 4974 MiB, +746 free at 32K without the second
+      block, MTP head 251 MiB fits in the block's free memory via `spec_lend`; 64K needs the second block).
+      `kernels64.bin` is built and shipped (`export_kernels_9b.py --blocks=8`, in chat/assets_9b, distinct from
+      kernels.bin).
+- [x] Check `mem_param.c`: FLEX_MIB lowered to **128** for the coding build (`FLEX_MIB_CODING`, build_chat.py);
+      mem_param.c itself is generic (direct memory = 5248 − (FLEX + 64) MiB on a base PS4). **Watch on console**:
+      malloc's ~80 MiB + the API state copy ~51 MiB ≈ 131 MiB > 128 declared — if the boot log says
+      "api: no flexible memory for the state copy", raise FLEX_MIB_CODING to 160.
+- [x] Keep the UI simple for the coding mode: done with `#ifdef`s — voice/dictation/Python buttons toast
+      (S_ASR_OFF / S_PY_UNAVAILABLE), no "R1 Run Python" hint (`view.can_run = 0`), the default 9B/27B/4B builds
+      are byte-for-byte the old paths (API_SCRATCH == eng.asr.ws_begin, eng_tail_mb 376, tts_boot called).
+
+### Phase 1 status (Dec 2026)
+Implemented and verified by review (diff 47ea89d + fixes): the `GARLIC_CODING` flavor end to end — build flag with
+its own title (PSAI00003) and conflict checks, asset exclusion, pyrun/MicroPython not compiled, api_scratch
+(flexible-memory state copy, `api_scratch_alloc` after the model loads, all conv/snap paths guarded when it is
+missing), `eng_tail_mb = 0`, the MTP head in the engine block's free memory (`spec_lend` coding branch +
+`spec_used()`), tts_boot skipped, and `budget_9b.py --coding`. Fixes on top of the commit: the coding `spec_lend`
+sized the head region as `mem_size − base` where base is an absolute GPU address (underflow: both the 96 MiB floor
+and spec_load's fits-check were defeated — could write a 251 MiB head past a nearly-full block); now
+`mem_size − off` with `eng.next = off + align(spec_used())`. Also: no R1 hint in the coding build, budget's coding
+voice row formatting.
+**Needs the console build** (the OpenOrbis toolchain is NOT on this machine — no compile test was possible here):
+compile + boot `python build_chat.py --coding`, watch the boot log for the api_scratch size line (flex risk above),
+"MTP head in the engine block's free memory" or its graceful fallback, `/v1/models` context_length, and a 64K
+conversation with the second block. The default 9B build was diff-reviewed to behave exactly as before, but has
+not been recompiled either.
+
+## Phase 1b — optional: 64K without the second memory block
+engine.c:260 gates kernels64.bin (and thus tq64/64K context) on `eng_ext_addr && eng_ext_size >= SPREAD_64K_MIB`
+(the console's second block). But with the coding build's numbers (engine block 4974 MiB, model ready ~4229 at 32K,
++~280 for the 64K cache/parts/rope ≈ 4509, plus the MTP head ~251 ≈ 4760 MiB), 64K would fit the engine block
+WITHOUT the second block. Doing it needs: kernels64.bin built and shipped (already in chat/assets_9b), the gate
+relaxed for GARLIC_CODING, and the pieces that assume blk2 at 64K handled — the resident embedding rowtab (~144 MiB,
+gpu_alloc'd in the engine block) and the API's second saved state/pin (~50 MiB; budget_9b.py shows them only in the
+ext columns). **Optional / needs console validation**; it matters for consoles where the second block is not granted
+(then the coding build goes from 32K to 64K).
 
 ## Phase 2 — decode speed (attention kernels)
 In order of impact/risk (all in `shaders/attn_long_body.h` + `attn_long.h` + `chat/engine_attn.inc`):

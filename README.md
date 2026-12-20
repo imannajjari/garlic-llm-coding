@@ -12,7 +12,7 @@ Garlic LLM is a homebrew app for the PlayStation 4. It runs [Qwen3.5-9B](https:/
 
 > **This repository is a fork** of [leonardo-alegria/garlic-llm](https://github.com/leonardo-alegria/garlic-llm) (version 1.22, GPLv3 — all credit to its author; the upstream project's pages, issues and downloads are untouched by this fork). It exists for one purpose: **running the 9B as a coding model on the PS4 through its OpenAI-compatible API, with the largest context and the fastest long-context decode the console allows**. What the fork changes so far:
 >
-> - **A `--coding` build** (`python build_chat.py --coding`, `GARLIC_CODING`, installs as its own app "Garlic LLM coding" next to the 9B): no dictation, no voice, no Python. Their memory — ~338 MiB of system RAM (the dictation's weights) and the ~376 MiB GPU tail (T3 + the dictation's work memory) — goes to the model and the KV cache instead: 64K of context where the 9B falls back to a smaller one, and the MTP speculative head stays on, living in the engine block's free memory. The API's state copies get a buffer of their own (`api_scratch`) instead of the dictation's work memory. `pc/budget_9b.py --coding` prints the numbers (+746 MiB free at 32K without the second block; 64K + MTP with it).
+> - **A `--coding` build** (`python build_chat.py --coding`, `GARLIC_CODING`, installs as its own app "Garlic LLM coding" next to the 9B): no dictation, no voice, no Python. Their memory — ~338 MiB of system RAM (the dictation's weights) and the ~376 MiB GPU tail (T3 + the dictation's work memory) — goes to the model and the KV cache instead, and the MTP speculative head stays on, living in the engine block's free memory. The API's state copies get a buffer of their own (`api_scratch`) instead of the dictation's work memory. 64K of context still needs the second memory block's `kernels64.bin` (as in the 9B); [PLAN.md](PLAN.md) phase 1b covers 64K without it. `pc/budget_9b.py --coding` prints the numbers (+746 MiB free at 32K without the second block; 64K + MTP with it).
 > - **Work under way on faster long-context decode** (the attention kernels: the per-layer global flush removed, q cached per wave, wider tiles — see [PLAN.md](PLAN.md), phase 2).
 > - **Docs for API use**: [docs/opencode-setup.md](docs/opencode-setup.md) (OpenCode and other OpenAI clients: timeouts, caches, concurrency, tunables) and [docs/code-review.md](docs/code-review.md) (the review rules this fork follows).
 >
@@ -228,8 +228,13 @@ You only need this to change the app. The build scripts are written for Windows.
 
 - Python 3 with `numpy` and `Pillow`.
 - The [OpenOrbis PS4 Toolchain](https://github.com/OpenOrbis/OpenOrbis-PS4-Toolchain) in `toolchain/OpenOrbis/PS4Toolchain/`.
-- [Zig](https://ziglang.org) in `toolchain/zig/`. Its bundled clang compiles both the C code and the GCN kernels.
-- The .NET runtime in `toolchain/dotnet/`, for OpenOrbis' package tool.
+- [Zig](https://ziglang.org) in `toolchain/zig/` — **0.14.1 works; 0.17.1 does not** (its libc headers leak in
+  despite `-nostdinc` and clash with `-fshort-wchar`: wchar_t redefinition). Its bundled clang compiles both the
+  C code and the GCN kernels.
+- The .NET runtime in `toolchain/dotnet/`, for OpenOrbis' package tool (8.0.x works via `DOTNET_ROLL_FORWARD=Major`).
+- `third_party/sdefl/sdefl.h` (the log's QR-code deflate, [vurtun/lib](https://github.com/vurtun/lib) — a single
+  header; `chat/report.c` defines `SDEFL_IMPLEMENTATION` around it). It is gitignored, so place it by hand:
+  `mkdir third_party\sdefl` and download that file into it.
 
 To keep the tools somewhere else, set the `GARLIC_TOOLCHAIN` environment variable to that folder.
 

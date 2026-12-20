@@ -184,9 +184,8 @@ def main():
         print(f"| {k} | " + " | ".join(f(r[k]) if k in r else "—" for r, _, _ in res) + " |")
     tot = [sum(r.values()) + corr for r, _, _ in res]
     print("| **modelo listo** (con la corrección) | " + " | ".join(f"**{f(t)}**" for t in tot) + " |")
-    voz = ("— (el build de coding no carga ninguno) |" * len(cols)).rstrip(" |") if CODING \
-        else " | ".join(f(T3_MIB + DICT_MIB) for _ in cols)
-    print(f"| voz (T3) + trabajo del dictado | {voz} |")
+    cell = "— (el build de coding no carga ninguno)" if CODING else f(T3_MIB + DICT_MIB)
+    print("| voz (T3) + trabajo del dictado | " + " | ".join([cell] * len(cols)) + " |")
     free = [BLOCK - t - T3_MIB - DICT_MIB for t in tot]
     print("| **libre en el bloque del motor** | " + " | ".join(f"**{f(x, True)}**" for x in free) + " |")
     print("| pesos en el segundo bloque | " + " | ".join(f"{f(m)} ({n} tensores)" if n else "—" for _, m, n in res) + " |")

@@ -405,8 +405,8 @@ static void view_update(void) {
     view.model = MODEL_SHOWN;
     view.pos = pos;
     view.max_seq = (int)eng.max_seq;
-#ifdef GARLIC_27B   // (no "R1 Run Python" with the 27B: run_python_once says why)
-    view.can_run = 0;
+#if defined(GARLIC_27B) || defined(GARLIC_CODING)   // (no "R1 Run Python": with the 27B run_python_once says why,
+    view.can_run = 0;                                //  the coding build runs no Python at all: no hint at all)
 #else
     view.can_run = !generating && code_msg() >= 0;
 #endif
@@ -2259,13 +2259,15 @@ static void spec_lend(void) {
     // free memory — the tail the 9B keeps for the voice and the dictation — and eng.next moves past it, so nothing
     // else takes that place. Without room for it, decoding runs without the head.)
     if (spec_lent) return;
-    uint64_t base = ((uint64_t)(uintptr_t)eng.mem + eng.next + 255) & ~255ull;
-    uint64_t size = eng.mem_size - base;
+    uint64_t off = (eng.next + 255) & ~255ull;   // (the block's free memory, from here on the head's; eng.mem is a
+                                                 // pointer, so the size is mem_size - off, not mem_size - address)
+    uint64_t size = eng.mem_size - off;
     if (size < (96ull << 20)) return;   // (too little for the head and a margin: decoding runs without it)
+    uint64_t base = (uint64_t)(uintptr_t)(eng.mem + off);
     if (spec_load(&eng, base, size, pos) == 0) {   // (it follows the conversation from here)
         spec_lent = 1;
         spec_epoch++;   // (its cache starts again: what the saved system prompt state had of it is gone)
-        eng.next += (spec_used() + 255) & ~255ull;
+        eng.next = off + ((spec_used() + 255) & ~255ull);   // (nothing else takes that place)
         say("spec: MTP head in the engine block's free memory (%u MiB taken)", (unsigned)(spec_used() >> 20));
     }
 #else
@@ -3131,7 +3133,8 @@ int main(void) {
     eng_tail_mb = 0;
 #elif defined(GARLIC_CODING)
     eng_tail_mb = 0;   // (nothing loads after the model: no T3, no dictation — the 376 MiB the 9B keeps for them go
-                       // to the KV cache: the 64K context fits where the 9B's would fall back to a smaller one)
+                       // to the KV cache. 64K also needs kernels64.bin, which engine.c gates on the second memory
+                       // block; without it the coding build is 32K like the 9B (PLAN.md, phase 1b: 64K without it))
 #else
     eng_tail_mb = 376;
 #endif
