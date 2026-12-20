@@ -145,13 +145,18 @@ def http_json(url, method="GET", body=None, key=None, timeout=30, retries=30):
         except urllib.error.URLError as e:
             fail("cannot reach %s: %s\n  (is the API on -- L3 on the chat screen -- and the "
                  "address right? see Settings -> Network -> View Connection Status)" % (url, e.reason), 2)
+        except TimeoutError:
+            fail("timed out after %g s against %s (raise --timeout)" % (timeout, url), 2)
+        except OSError as e:
+            # the connection died mid-request (the app restarted, the socket was reset): a message, not a traceback
+            fail("connection error from %s: %s" % (url, e), 2)
     fail("gave up after %d retries (503) against %s" % (retries, url), 1)
 
 
 def query_model(base, key, timeout):
     """GET /v1/models; the loaded model's id (dual package: loaded:true), else the single one."""
     models_url, _ = normalize_url(base)
-    obj = http_json(models_url, key=key, timeout=60)
+    obj = http_json(models_url, key=key, timeout=timeout)
     data = obj.get("data") or []
     if not data:
         fail("%s returned no models" % models_url, 1)
@@ -190,67 +195,105 @@ def usage_numbers(obj):
             cdetails.get("reasoning_tokens"), finish)
 
 
-def run_stream(chat_url, body, key, timeout, state):
-    """One streamed request. Fills `state` (dict) as data arrives; returns the result dict."""
+def run_stream(chat_url, body, key, timeout, state, retries=30):
+    """One streamed request. Fills `state` (dict) live as data arrives, so a Ctrl-C mid-stream
+    reports what had arrived; retries 503 (the queue is full, the model is loading) with
+    Retry-After, exactly like http_json does -- streaming is the default mode, so it needs the
+    retry too. Returns the result dict."""
     headers = {"Accept": "text/event-stream", "Content-Type": "application/json"}
     if key:
         headers["Authorization"] = "Bearer " + key
-    t0 = time.monotonic()
     data = json.dumps(body).encode("utf-8")
     req = urllib.request.Request(chat_url, data=data, headers=headers, method="POST")
     first_chunk = None      # prefill done (delta.role chunk goes out right after the prompt is read)
     first_token = None      # first content/reasoning delta
-    last = t0
     content_chunks = 0
     usage = None
     finish = None
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            for raw in resp:
-                line = raw.decode("utf-8", "replace").strip()
-                if not line.startswith("data:"):
-                    continue
-                payload = line[5:].strip()
-                if payload == "[DONE]":
-                    break
+    # live progress: main()'s KeyboardInterrupt report reads these, so they must be set while the
+    # stream runs, not only after it ends (a stale run's numbers would be reported otherwise).
+    # partial flips to True only once the stream has started, so an interrupt during the prefill
+    # wait or a 503 Retry-After sleep reports nothing misleading.
+    state.update({"partial": False, "first_token": None, "chunks": 0, "usage": None,
+                  "finish": None, "elapsed": 0.0})
+    attempt = 0
+    while True:
+        attempt += 1
+        t0 = time.monotonic()   # (per attempt: a 503 wait is not part of TTFT or decode time)
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                state["partial"] = True
+                for raw in resp:
+                    line = raw.decode("utf-8", "replace").strip()
+                    if not line.startswith("data:"):
+                        continue
+                    payload = line[5:].strip()
+                    if payload == "[DONE]":
+                        break
+                    try:
+                        obj = json.loads(payload)
+                    except ValueError:
+                        continue
+                    now = time.monotonic()
+                    if obj.get("usage"):
+                        usage = obj["usage"]
+                        state["usage"] = usage
+                    if obj.get("error"):
+                        fail("error inside the stream: %s" % obj["error"].get("message"), 1)
+                    for ch in obj.get("choices") or []:
+                        delta = ch.get("delta") or {}
+                        if delta.get("role") and first_chunk is None:
+                            first_chunk = now   # (the role chunk: everything before it was prefill silence)
+                        piece = delta.get("content") or delta.get("reasoning_content") or ""
+                        if piece:
+                            if first_token is None:
+                                first_token = now
+                            content_chunks += 1
+                            state["chunks"] = content_chunks
+                            state["first_token"] = first_token
+                        if ch.get("finish_reason"):
+                            finish = ch["finish_reason"]
+                            state["finish"] = finish
+                    state["elapsed"] = time.monotonic() - t0
+                break   # the stream ended (with [DONE], or the connection closed)
+        except urllib.error.HTTPError as e:
+            if e.code == 503:
+                if attempt >= retries:
+                    fail("503 busy survived the retry loop (unexpected)", 1)
+                wait = e.headers.get("Retry-After") or "5"
                 try:
-                    obj = json.loads(payload)
+                    wait = max(1.0, min(float(wait), 300.0))
                 except ValueError:
-                    continue
-                now = time.monotonic()
-                last = now
-                if obj.get("usage"):
-                    usage = obj["usage"]
-                if obj.get("error"):
-                    fail("error inside the stream: %s" % obj["error"].get("message"), 1)
-                for ch in obj.get("choices") or []:
-                    delta = ch.get("delta") or {}
-                    if delta.get("role") and first_chunk is None:
-                        first_chunk = now   # (the role chunk: everything before it was prefill silence)
-                    piece = delta.get("content") or delta.get("reasoning_content") or ""
-                    if piece:
-                        if first_token is None:
-                            first_token = now
-                        content_chunks += 1
-                    if ch.get("finish_reason"):
-                        finish = ch["finish_reason"]
-    except urllib.error.HTTPError as e:
-        if e.code == 503:
-            fail("503 busy survived the retry loop (unexpected)", 1)
-        fail("HTTP %d from %s: %s" % (e.code, chat_url, e.read().decode("utf-8", "replace")[:300]), 1)
-    except urllib.error.URLError as e:
-        fail("cannot reach %s: %s" % (chat_url, e.reason), 2)
-    state["partial"] = True
-    state["first_token"] = first_token
-    state["chunks"] = content_chunks
-    state["usage"] = usage
-    state["finish"] = finish
-    state["elapsed"] = time.monotonic() - t0
+                    wait = 5.0
+                try:
+                    detail = json.loads(e.read().decode("utf-8", "replace")).get("error", {})
+                except Exception:
+                    detail = {}
+                print("bench: 503 %s (Retry-After %s s), attempt %d/%d -- waiting %.0f s"
+                      % (detail.get("code") or "busy", wait, attempt, retries, wait))
+                time.sleep(wait)
+                continue
+            # any other HTTP error: show the server's message and stop
+            try:
+                err = json.loads(e.read().decode("utf-8", "replace")).get("error", {})
+                msg = "%s (code %s)" % (err.get("message") or e.reason, err.get("code") or "?")
+            except Exception:
+                msg = str(e)
+            fail("HTTP %d from %s: %s" % (e.code, chat_url, msg), 1)
+        except urllib.error.URLError as e:
+            fail("cannot reach %s: %s" % (chat_url, e.reason), 2)
+        except TimeoutError:
+            fail("timed out after %g s against %s (raise --timeout)" % (timeout, chat_url), 2)
+        except OSError as e:
+            # the connection died mid-request (the app restarted, the socket was reset): a message, not a traceback
+            fail("connection error from %s: %s" % (chat_url, e), 2)
     state["partial"] = False
 
-    total = state["elapsed"]
+    total = time.monotonic() - t0
     ttft = (first_token - t0) if first_token else None
-    # decode tok/s: tokens after the first one, over the time after the first token
+    # decode tok/s: all completion tokens over the time from the first token to the end of the
+    # stream (the first token is included; the same formula every run, which is what the A/B
+    # compares -- the off-by-one token cancels between the two sides)
     gen = None
     if usage and usage.get("completion_tokens") is not None:
         gen = usage["completion_tokens"]           # answer + reasoning (exact)
@@ -321,13 +364,16 @@ def print_header():
     print("-" * len(HEADER % COLS))
 
 
-def compare(json_path, result, label):
-    """Print decode tok/s deltas against the runs already in the --json file."""
+def compare(json_path, result, label, skip=0):
+    """Print decode tok/s deltas against the runs already in the --json file. skip: how many
+    records this invocation appended (the file's last ones) -- dropped, so the current run is
+    not compared against itself."""
     try:
         with open(json_path, "r", encoding="utf-8") as f:
             old = [json.loads(line) for line in f if line.strip()]
     except (OSError, ValueError):
         return
+    old = old[:-skip] if skip else old
     old = [o for o in old if o.get("decode_tok_s")]
     if not old:
         return
@@ -427,8 +473,9 @@ def main():
         print("\nbench: interrupted.", file=sys.stderr)
         if state.get("partial"):
             el = state.get("elapsed")
-            print("bench: partial run: %d content chunks, %s elapsed, no usage yet"
-                  % (state.get("chunks") or 0, ("%.1f s" % el) if el else "?"), file=sys.stderr)
+            print("bench: partial run: %d content chunks, %s elapsed%s"
+                  % (state.get("chunks") or 0, ("%.1f s" % el) if el else "?",
+                     "" if state.get("usage") else ", no usage yet"), file=sys.stderr)
         # keep and print whatever completed
         if results:
             print("bench: %d completed run(s) above." % len(results), file=sys.stderr)
@@ -444,7 +491,7 @@ def main():
     if args.json_out:
         last = results[-1] if results else None
         if last:
-            compare(args.json_out, last, args.label)
+            compare(args.json_out, last, args.label, skip=len(results))
         else:
             compare(args.json_out, {"decode_tok_s": None}, args.label)
 
