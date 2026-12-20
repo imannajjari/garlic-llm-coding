@@ -141,7 +141,8 @@ table (label, prompt tokens, TTFT, decode tok/s, `cached_tokens`, total, finish)
 TTFT **includes prefill**: nothing is sent until the prompt is read (even streamed), so for
 a 30K prompt it is minutes; decode tok/s is `usage.completion_tokens` over the time after
 the first token (exact, from the usage chunk; `--no-stream` has no decode split). 503
-`busy`/`model_loading` are retried per `Retry-After`; `--timeout` defaults to 1800 s.
+`busy`/`model_loading` are retried per `Retry-After` in both modes (streaming included, and
+the retry waits never pollute TTFT or the decode rate); `--timeout` defaults to 1800 s.
 
 Phase 2, baseline vs a change to `/data/garlic_attn.txt` (same prompt both times, so the
 context length — and thus the decode rate — is comparable; `cached_tokens` shows whether a
@@ -158,6 +159,26 @@ python pc/bench_api.py --url http://192.168.1.5:8080/v1 --prompt-tokens 30000 \
 
 The second run prints the delta against the first. `--prompt-tokens` is an approximation
 (repeated word list); `usage.prompt_tokens` is exact. `--prompt-file` sends a fixed text.
+
+### Local dry-run (no console)
+
+`pc/mock_api_server.py` (stdlib only) serves the same wire format on 127.0.0.1:18081 — SSE bytes
+matching `chat/api_run.inc`/`api_proto.c`, the usage chunk with `choices:[]`, cached_tokens on a
+repeated prompt, 503 busy + `Retry-After`, in-stream error events — so the whole bench pipeline
+(streaming, retries, `--json` comparison, Ctrl-C partials) can be exercised before a console
+session:
+
+```bash
+# terminal 1:
+python pc/mock_api_server.py --prefill-delay 0.2 --token-delay 0.01
+# terminal 2:
+python pc/bench_api.py --url http://127.0.0.1:18081/v1 --prompt-tokens 64 --max-tokens 64 \
+    --repeat 2 --label mock --json bench.json
+```
+
+Mock options: `--busy N --retry-after S` (N×503 before it succeeds), `--key`, `--error-after N`
+(cut the stream), `--no-default-think`. Its timings are fake (0.2 s prefill, 0.01 s/token): it
+proves the client's code paths, not the PS4's speed.
 
 ## Sources
 

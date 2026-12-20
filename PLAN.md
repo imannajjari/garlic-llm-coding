@@ -141,11 +141,16 @@ In order of impact/risk (all in `shaders/attn_long_body.h` + `attn_long.h` + `ch
 - [ ] **2.6 (optional, product decision) windowed attention for the 9B** using the existing
       `attn_tqw_*` kernels → scan cost becomes constant over `win`. Quality loss at long context;
       flag-gated only.
-- **Export blocker (pre-existing, must be resolved before shipping phase 2):** `swar_mv8_w4_r2_o5`
-  (shaders/swar8.h) needs 116 bytes of scratch with zig 0.14.1 → pc/export_kernels_9b.py raises
-  (gpu.py: the runtime passes zeros for the private segment; spills unsupported). Options: another zig
-  version for the export only / reduce swar8.h pressure / runtime scratch support. Re-exporting regenerates
-  ALL kernels → full re-verification (OpenCL tests + gcn_emu + console A/B) before shipping.
+- **Export blocker — RESOLVED (2026-12-20):** every zig tested for the amdgcn export: 0.14.1 (1 spill:
+  `swar_mv8_w4_r2_o5` 116 B), 0.15.1 (2), 0.16.0 (3), 0.17.1 (2) — rejected; **0.13.0 is spill-free**
+  (174 kernels, zero spills at TQ_BLOCKS 4 and 8), and exporting the e1483b2 shader sources (the ones the
+  shipped binaries were built from) with it reproduces **both shipped binaries byte-for-byte** (hashes
+  match) → 0.13.0 is the author's compiler; pin it for the export via the `GARLIC_TOOLCHAIN` override (the
+  C build stays on 0.14.1). The phase-2-shader exports are ready and PC-verified (`console_attn` BIEN +
+  `swar_groups` 72/0); their diff vs the shipped ones is exactly the phase-2 change: 16 `attn_tq*` kernels
+  substantive (LDS 4 608 → ≤15 872 B; `r2h6` 156 and `r3h4` 152 VGPRs — over 128 but occupancy-neutral per
+  the LDS/VGPR math, to confirm on the console). Next: regenerate `kernels.bin`/`kernels64.bin` with the
+  repo script + 0.13.0 (commit decision: the user); console A/B before any speed claim.
 - Acceptance criteria: on-console benchmark — tok/s at 1K/8K/14K/32K before and after. Target:
   32K from ~5 → **13-20 tok/s**, 8K → **25+**. Honest estimate after 2.1+2.2: 2.1 alone ≈8% at 32K;
   the jump needs 2.2's stall removal confirmed on the real GPU (the ~0.63 µs/position/layer scan slope was

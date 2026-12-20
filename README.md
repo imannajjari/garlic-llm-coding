@@ -231,6 +231,12 @@ You only need this to change the app. The build scripts are written for Windows.
 - [Zig](https://ziglang.org) in `toolchain/zig/` — **0.14.1 works; 0.17.1 does not** (its libc headers leak in
   despite `-nostdinc` and clash with `-fshort-wchar`: wchar_t redefinition). Its bundled clang compiles both the
   C code and the GCN kernels.
+- **Regenerating the kernels** (`pc/export_kernels_9b.py`): zig 0.14.1 makes `swar_mv8_w4_r2_o5` spill 116 B of
+  scratch, and the console's runtime does not support spills (`pc/gpu.py` raises). Measured over 0.13.0–0.17.1,
+  **only 0.13.0 is spill-free** — and it reproduces the shipped `chat/assets_9b/kernels.bin`/`kernels64.bin`
+  byte-for-byte from the sources they were built with (hash-verified 2026-12-20): it is the version the shipped
+  kernels were compiled with. For the export, set `GARLIC_TOOLCHAIN` to a folder whose `zig/zig.exe` is 0.13.0
+  (the C build stays on 0.14.1 — kernel compilation never touches libc).
 - The .NET runtime in `toolchain/dotnet/`, for OpenOrbis' package tool (8.0.x works via `DOTNET_ROLL_FORWARD=Major`).
 - `third_party/sdefl/sdefl.h` (the log's QR-code deflate, [vurtun/lib](https://github.com/vurtun/lib) — a single
   header; `chat/report.c` defines `SDEFL_IMPLEMENTATION` around it). It is gitignored, so place it by hand:
