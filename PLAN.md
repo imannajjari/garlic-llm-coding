@@ -149,8 +149,9 @@ In order of impact/risk (all in `shaders/attn_long_body.h` + `attn_long.h` + `ch
   C build stays on 0.14.1). The phase-2-shader exports are ready and PC-verified (`console_attn` BIEN +
   `swar_groups` 72/0); their diff vs the shipped ones is exactly the phase-2 change: 16 `attn_tq*` kernels
   substantive (LDS 4 608 → ≤15 872 B; `r2h6` 156 and `r3h4` 152 VGPRs — over 128 but occupancy-neutral per
-  the LDS/VGPR math, to confirm on the console). Next: regenerate `kernels.bin`/`kernels64.bin` with the
-  repo script + 0.13.0 (commit decision: the user); console A/B before any speed claim.
+  the LDS/VGPR math, to confirm on the console). DONE (`3562101`): `kernels.bin`/`kernels64.bin`
+  regenerated with the repo script + 0.13.0 — hashes byte-identical to the verified exports, console_attn
+  BIEN + swar_groups 72/0 on the committed files; console A/B before any speed claim.
 - Acceptance criteria: on-console benchmark — tok/s at 1K/8K/14K/32K before and after. Target:
   32K from ~5 → **13-20 tok/s**, 8K → **25+**. Honest estimate after 2.1+2.2: 2.1 alone ≈8% at 32K;
   the jump needs 2.2's stall removal confirmed on the real GPU (the ~0.63 µs/position/layer scan slope was
