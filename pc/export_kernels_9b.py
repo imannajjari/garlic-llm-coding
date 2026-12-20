@@ -6,6 +6,7 @@ Run: python export_kernels_9b.py [--blocks=8]
 written as kernels64.bin: the engine loads it instead of kernels.bin when a second block of GPU memory makes room for
 64K (chat/engine.c load_kernels). kernels.bin is not touched then.
 """
+import subprocess
 import sys
 from pathlib import Path
 
@@ -14,6 +15,18 @@ sys.path.insert(0, str(HERE))
 import export_chat  # noqa: E402
 
 if __name__ == "__main__":
+    # the shipped kernels.bin/kernels64.bin were built with zig 0.13.0 (the author's compiler, proven by
+    # byte-identical reproduction of the shipped binaries): warn when a different zig would export, so the
+    # binaries never drift from the sources silently (PLAN.md phase 2, the export blocker).
+    import gpu
+    try:
+        zig_version = subprocess.run([str(gpu.ZIG), "version"], capture_output=True, text=True).stdout.strip()
+    except OSError:
+        zig_version = ""
+    if zig_version and not zig_version.startswith("0.13.0"):
+        print(f"WARNING: exporting with zig {zig_version} — the shipped kernels were built with 0.13.0; a "
+              "different compiler can produce different binaries. Point GARLIC_TOOLCHAIN at the 0.13.0 tree "
+              "to match them.")
     final = HERE.parent / "chat" / "assets_9b"
     if "--blocks=8" in sys.argv:   # (made in a folder of its own, kept as kernels64.bin)
         import tempfile

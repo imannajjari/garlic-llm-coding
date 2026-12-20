@@ -108,18 +108,20 @@ def normalize_url(url):
 
 
 def http_json(url, method="GET", body=None, key=None, timeout=30, retries=30):
-    """One request with 503/Retry-After handling (the queue and model_loading). Returns parsed JSON."""
+    """One request with 503/Retry-After handling (the queue and model_loading).
+    Returns (parsed JSON, seconds spent waiting on Retry-After), so callers keep the waits out of their timings."""
     headers = {"Accept": "application/json"}
     if body is not None:
         headers["Content-Type"] = "application/json"
     if key:
         headers["Authorization"] = "Bearer " + key
     data = json.dumps(body).encode("utf-8") if body is not None else None
+    waited = 0.0
     for attempt in range(1, retries + 1):
         req = urllib.request.Request(url, data=data, headers=headers, method=method)
         try:
             with urllib.request.urlopen(req, timeout=timeout) as resp:
-                return json.loads(resp.read().decode("utf-8"))
+                return json.loads(resp.read().decode("utf-8")), waited
         except urllib.error.HTTPError as e:
             if e.code == 503:
                 wait = e.headers.get("Retry-After") or "5"
@@ -134,6 +136,7 @@ def http_json(url, method="GET", body=None, key=None, timeout=30, retries=30):
                 print("bench: 503 %s (Retry-After %s s), attempt %d/%d -- waiting %.0f s"
                       % (detail.get("code") or "busy", wait, attempt, retries, wait))
                 time.sleep(wait)
+                waited += wait
                 continue
             # any other HTTP error: show the server's message and stop
             try:
@@ -156,7 +159,7 @@ def http_json(url, method="GET", body=None, key=None, timeout=30, retries=30):
 def query_model(base, key, timeout):
     """GET /v1/models; the loaded model's id (dual package: loaded:true), else the single one."""
     models_url, _ = normalize_url(base)
-    obj = http_json(models_url, key=key, timeout=timeout)
+    obj, _ = http_json(models_url, key=key, timeout=timeout)
     data = obj.get("data") or []
     if not data:
         fail("%s returned no models" % models_url, 1)
@@ -326,8 +329,8 @@ def run_stream(chat_url, body, key, timeout, state, retries=30):
 def run_whole(chat_url, body, key, timeout):
     """One non-streamed request: a single JSON reply after the whole prefill + generation."""
     t0 = time.monotonic()
-    obj = http_json(chat_url, method="POST", body=body, key=key, timeout=timeout)
-    total = time.monotonic() - t0
+    obj, waited = http_json(chat_url, method="POST", body=body, key=key, timeout=timeout)
+    total = time.monotonic() - t0 - waited   # (the 503 Retry-After waits are not the server's time)
     prompt_tokens, cached, completion, reasoning, finish = usage_numbers(obj)
     return {
         "stream": False,
