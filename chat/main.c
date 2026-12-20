@@ -3133,8 +3133,9 @@ int main(void) {
     eng_tail_mb = 0;
 #elif defined(GARLIC_CODING)
     eng_tail_mb = 0;   // (nothing loads after the model: no T3, no dictation — the 376 MiB the 9B keeps for them go
-                       // to the KV cache. 64K also needs kernels64.bin, which engine.c gates on the second memory
-                       // block; without it the coding build is 32K like the 9B (PLAN.md, phase 1b: 64K without it))
+                       // to the KV cache. 64K comes with or without the second memory block (phase 1b): engine.c
+                       // takes kernels64.bin either way (pc/budget_9b.py --coding); the MTP head's draft table stays
+                       // inside its own block, and the resident rows and the API's second saved state stay off)
 #else
     eng_tail_mb = 376;
 #endif

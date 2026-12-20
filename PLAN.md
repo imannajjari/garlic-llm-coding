@@ -93,15 +93,29 @@ compile + boot `python build_chat.py --coding`, watch the boot log for the api_s
 conversation with the second block. The default 9B build was diff-reviewed to behave exactly as before, but has
 not been recompiled either.
 
-## Phase 1b — optional: 64K without the second memory block
-engine.c:260 gates kernels64.bin (and thus tq64/64K context) on `eng_ext_addr && eng_ext_size >= SPREAD_64K_MIB`
-(the console's second block). But with the coding build's numbers (engine block 4974 MiB, model ready ~4229 at 32K,
-+~280 for the 64K cache/parts/rope ≈ 4509, plus the MTP head ~251 ≈ 4760 MiB), 64K would fit the engine block
-WITHOUT the second block. Doing it needs: kernels64.bin built and shipped (already in chat/assets_9b), the gate
-relaxed for GARLIC_CODING, and the pieces that assume blk2 at 64K handled — the resident embedding rowtab (~144 MiB,
-gpu_alloc'd in the engine block) and the API's second saved state/pin (~50 MiB; budget_9b.py shows them only in the
-ext columns). **Optional / needs console validation**; it matters for consoles where the second block is not granted
-(then the coding build goes from 32K to 64K).
+## Phase 1b — 64K without the second memory block (implemented; needs console)
+Done on this branch (uncommitted, pending review):
+- engine.c load_kernels: under `GARLIC_CODING`, kernels64.bin is taken with or without the second block (the other
+  builds keep the `eng_ext_addr && eng_ext_size >= SPREAD_64K_MIB` gate exactly as it was). `/data/garlic_ctx.txt`
+  still gates it: an explicit smaller request keeps kernels.bin and the smaller context.
+- engine.c engine_init: a coding-only `else if` after the spread branch sets max_seq = 64K when kernels64.bin's tq64
+  attention is there and the context allows. The spread path (weights over both blocks, resident rowtab, pin_buf) is
+  untouched and still preferred when the console grants the block; coding with a granted block behaves as before
+  (only a block under 512 MiB now also gets 64K, and engine.c's relayout gives way to 32K if it does not fit).
+- What 64K without the block gives up — it does not fit the margin, and both degrade gracefully without changes:
+  the resident embedding rows (144 MiB: rows come from the disk on a cache miss, ~17 ms each, exactly as at 32K
+  without the block) and the API's second saved state (pin_buf stays 0; engine_pin_save fails, api_can_pin says no).
+  The system-prompt snapshot is unaffected: at 64K snap_buf is the cache's last 8192-position block, no extra memory.
+- Fit (pc/budget_9b.py --coding, new "64K, sin segundo bloque" column and fit section): block 4974 MiB; model ready
+  at 64K in one block ~4508 (4228 at 32K + 264 cache + 16.1 parts/RoPE); free ~466; the MTP head with its draft
+  table inside its own block (no rowtab, engine_spec.inc spec_layout) ~284 → ~181 MiB of margin (spec_lend's floor
+  is 96). If the layout still does not fit, engine.c's relayout falls back to 32K as before.
+- main.c: the eng_tail_mb comment updated (it said the coding build stays 32K without the block). Every change is
+  inside `#ifdef GARLIC_CODING`: the default 9B/27B/4B builds behave exactly as before.
+**Needs the console**: build + boot `python build_chat.py --coding` where the second block is not granted; watch the
+log for "64K kernels: kernels64.bin", "coding: 64K of context in the engine block alone", context 65536 in the ready
+line, the MTP head's ~284 MiB (or its graceful fallback), and a conversation past 32K. Also re-check a console WITH
+the block: the spread path must still give 64K (unchanged).
 
 ## Phase 2 — decode speed (attention kernels)
 In order of impact/risk (all in `shaders/attn_long_body.h` + `attn_long.h` + `chat/engine_attn.inc`):

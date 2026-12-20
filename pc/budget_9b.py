@@ -13,7 +13,8 @@ screen copies, 32 left to the system's dialogs, up to 2 lost to the 2 MiB steps 
   python budget_9b.py --ext=384    -> another size of the second block (MiB)
   python budget_9b.py --coding     -> the coding build (build_chat.py --coding, GARLIC_CODING): no T3, no dictation,
                                       FLEX_MIB_CODING of flexible memory, eng_tail_mb 0 (main.c), the MTP head in the
-                                      block's free memory (spec_lend) and the API's state copy in flexible memory
+                                      block's free memory (spec_lend) and the API's state copy in flexible memory;
+                                      plus the "64K, sin segundo bloque" column and its fit math (phase 1b)
 """
 
 import struct
@@ -165,10 +166,17 @@ def main():
           f"{STEP_SLACK} = **{BLOCK} MiB**. Las fórmulas dan {sum(b32.values()):.1f} MiB para el 9B listo a 32K; "
           f"medido en la consola: {MEASURED_32K:.0f} (corrección {corr:+.1f}).\n")
 
-    cols = [("32K, sin segundo bloque (hoy)", 32768, 0), (f"32K, con segundo bloque de {ext_mib}", 32768, ext_mib * MIB),
-            (f"64K, con segundo bloque de {ext_mib}", 65536, ext_mib * MIB)]
-    res = [engine(s, ctx, ext, 8 if ext else 4) for _, ctx, ext in cols]
-    for (r, _, _), (_, _, ext) in zip(res, cols):   # what the engine adds when the second block is there
+    # (the kernels' cache blocks: 8 with kernels64.bin — the second block of 512 MiB or a 64K context — else 4;
+    #  engine.c sizes attn_part by 8 blocks whenever tq64 is there, whatever max_seq is)
+    cols = [("32K, sin segundo bloque (hoy)", 32768, 0, 4),
+            (f"32K, con segundo bloque de {ext_mib}", 32768, ext_mib * MIB, 8),
+            (f"64K, con segundo bloque de {ext_mib}", 65536, ext_mib * MIB, 8)]
+    if CODING:
+        # (phase 1b: el build de coding llega a 64K sin el segundo bloque — engine.c toma kernels64.bin con o sin él;
+        #  sin spread no hay filas residentes ni segundo estado guardado: la tabla del borrador va dentro de la cabeza)
+        cols.append(("64K, sin segundo bloque (coding)", 65536, 0, 8))
+    res = [engine(s, ctx, ext, kb) for _, ctx, ext, kb in cols]
+    for (r, _, _), (_, _, ext, _) in zip(res, cols):   # what the engine adds when the second block is there
         if ext:
             r["tabla de filas de entrada (las del borrador y otras tantas)"] = (s["nd"] + EXTRA_ROWS) * ROW_BYTES / MIB
             r["segundo estado guardado de la API"] = state_copy_mib(s)
@@ -214,8 +222,25 @@ def main():
     h32, h64, h64t = head_mib(s, 32768, True), head_mib(s, 65536, False), head_mib(s, 65536, True)
     where = ("la memoria libre del bloque del motor (spec_lend, con eng_tail_mb 0)" if CODING
              else f"la memoria prestada de la voz ({T3_LENT:.0f} MiB)")
-    print(f"\nLa cabeza MTP vive en {where}: a 32K ocupa {h32:.0f}; a 64K "
-          f"ocuparía {h64t:.0f} con su tabla dentro (no cabe) y ocupa {h64:.0f} con la tabla en el bloque del motor.")
+    if CODING:
+        # (no rowtab without the second block: the draft table lives inside the head's own block — spec_rowtab 0)
+        print(f"\nLa cabeza MTP vive en {where}: a 32K ocupa {h32:.0f}; a 64K ocupa {h64t:.0f} con su tabla "
+              "dentro (en el build de coding la tabla no va a un rowtab aparte).")
+    else:
+        print(f"\nLa cabeza MTP vive en {where}: a 32K ocupa {h32:.0f}; a 64K "
+              f"ocuparía {h64t:.0f} con su tabla dentro (no cabe) y ocupa {h64:.0f} con la tabla en el bloque del motor.")
+    if CODING:
+        # (phase 1b: 64K sin el segundo bloque — la cuenta de que cabe, con la cabeza y su tabla dentro)
+        tot64 = sum(res[3][0].values()) + corr
+        free64 = BLOCK - tot64
+        print(f"\n### 64K sin segundo bloque (el build de coding, fase 1b de PLAN.md)\n")
+        print(f"Modelo listo a 64K en un solo bloque: {tot64:.0f} MiB de {BLOCK} → libre {free64:.0f} MiB. "
+              f"La cabeza MTP con su tabla dentro ocupa {h64t:.0f} MiB → "
+              + (f"cabe, y quedan {free64 - h64t:.0f} MiB de margen (spec_lend pide 96 como mínimo)."
+                 if free64 >= h64t + 96 else "NO cabe con margen: el relayout de engine.c baja a 32K."))
+        print("Sin el segundo bloque se quedan fuera las filas de entrada residentes (144 MiB: las filas se leen del "
+              "disco como a 32K) y el segundo estado guardado de la API (pin_buf 0: api_can_pin responde no). El "
+              "estado del prompt de sistema sí se guarda: en el último bloque de 8192 posiciones de la caché.")
     print(f"\nUna copia del estado de la conversación: {st:.1f} MiB. "
           + ("El build de coding la guarda en memoria flexible (api_scratch), no en GPU; " if CODING else
              f"El trabajo del dictado ({DICT_MIB:.0f} MiB) guarda una (la de «Pensar» y la de la API); ")

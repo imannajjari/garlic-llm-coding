@@ -260,13 +260,24 @@ static int load_kernels(Engine* e, const char* dir) {
     }
     // The 9B with a second block of GPU memory that makes room for 64K (pc/budget_9b.py) and no smaller context asked
     // for: kernels64.bin, the same set with the attention laid out for 8 cache blocks (pc/export_kernels_9b.py
-    // --blocks=8). Else, or without that file, kernels.bin.
-    if (engine_is_9b(e) && eng_ext_addr && eng_ext_size >= (SPREAD_64K_MIB << 20) &&
-        (!eng_ctx_max || eng_ctx_max >= 8 * 8192)) {
+    // --blocks=8). Else, or without that file, kernels.bin. The coding build takes them with or without the second
+    // block (phase 1b): pc/budget_9b.py --coding says 64K's cache, parts and RoPE fit the engine block alone, and
+    // the 64K branch below lays it out; the other builds keep the second-block gate.
+#ifdef GARLIC_CODING
+    int k64 = engine_is_9b(e) && (!eng_ctx_max || eng_ctx_max >= 8 * 8192);
+#else
+    int k64 = engine_is_9b(e) && eng_ext_addr && eng_ext_size >= (SPREAD_64K_MIB << 20) &&
+        (!eng_ctx_max || eng_ctx_max >= 8 * 8192);
+#endif
+    if (k64) {
         snprintf(path, sizeof(path), "%s/kernels64.bin", dir);
         d = read_file(path, &size);
         if (d && memcmp(d, "PKRN", 4)) free(d), d = NULL;
+#ifdef GARLIC_CODING
+        say("64K kernels: %s", d ? "kernels64.bin (the attention laid out for 64K)" : "no kernels64.bin: 32K at most");
+#else
         say("second block: %s", d ? "kernels64.bin (the attention laid out for 64K)" : "no kernels64.bin: 32K at most");
+#endif
     }
     if (!d) {
         snprintf(path, sizeof(path), "%s/kernels.bin", dir);
@@ -477,6 +488,18 @@ int engine_init(Engine* e, const char* dir, ProgressFn progress, void* user) {
         if (e->tq64 && (!eng_ctx_max || eng_ctx_max >= 8 * 8192)) e->max_seq = 8 * 8192;
         rows_setup(e, dir);
     }
+#ifdef GARLIC_CODING
+    else if (engine_is_9b(e) && e->tq && e->tq64 && (!eng_ctx_max || eng_ctx_max >= 8 * 8192)) {
+        // (phase 1b: 64K in the engine block alone, no second block. kernels64.bin's attention addresses 8 cache
+        // blocks and pc/budget_9b.py --coding says 64K's cache, parts and RoPE fit the block with the MTP head's
+        // draft table inside its own block (engine_spec.inc spec_layout), ~181 MiB of margin left. What the spread
+        // path adds does not fit that margin and stays off: the resident embedding rows (rows from the disk, as at
+        // 32K) and the API's second saved state (pin_buf 0, api_can_pin says no). If the layout still does not fit,
+        // the relayout below gives way to 32K.)
+        say("coding: 64K of context in the engine block alone (no second block)");
+        e->max_seq = 8 * 8192;
+    }
+#endif
     uint32_t kc_n = e->t27 ? e->core.n_layers + e->ext_n_layers : e->n_layers;
     uint64_t layout_mark = e->next;
     int pf_at_layout = e->pf;
