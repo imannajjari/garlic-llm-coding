@@ -10,7 +10,7 @@ converters and budget scripts (`pc/`), fake-PKG build tooling (`build_chat.py`, 
 There is no CI. Some PC tests exist (`tests/`, `pc/*_emu*`) but nothing runs them automatically;
 the final gate is always a physical PS4 console (benchmarks, `/health`, `/v1/models`, real
 OpenCode usage). Numerical reproducibility matters: kernel comments insist on "to the bit"
-float operation orders (e.g. `shaders/attn_long.h:11`, `shaders/attn_long_body.h:68`).
+float operation orders (e.g. `shaders/attn_long.h:11`, `shaders/attn_long_body.h:62`).
 
 ---
 
@@ -66,7 +66,7 @@ Confidence label, required on every finding:
    comments promise (`attn_long.h`, `attn_long_body.h`, `engine_attn.inc:19`)? Any reassociation,
    new fp16 path, or changed summation order breaks reproducibility — it must be flag-gated and
    labeled a quality decision (like PLAN.md item 2.5), never silent. Kernel fixes must keep the
-   measured flush/acquire/merge ordering correct (`engine_attn.inc:168-175`: a merge that reads
+   measured flush/acquire/merge ordering correct (`engine_attn.inc:176-194`: a merge that reads
    chunks before the L2 write-back returns stale logits).
 2. **#ifdef matrix.** Flavors: default 9B, `GARLIC_27B`, `GARLIC_4B`, `GARLIC_CODING`,
    `GARLIC_LEAN` (27B-only), `GARLIC_SPEC` (speculative path), plus `GARLIC_FLEX_MIB`. Does the
@@ -79,7 +79,7 @@ Confidence label, required on every finding:
    `chat/mem/mem_param.c` stays consistent with the `--flex=` values. A diff that adds memory
    without a budget update is a High finding.
 4. **KV cache / layout invariants.** TurboQuant cache sizing (264 MiB @32K / 528 MiB @64K),
-   `part_seq/64` slot math and `nch <= 256` (`engine_attn.inc:103`), `SPREAD_GUARD/UNIT/MIN`
+   `part_seq/64` slot math and `nch <= 256` (`engine_attn.inc:111`), `SPREAD_GUARD/UNIT/MIN`
    (`engine_view.inc`), rows padded to multiples of 128. Changes to tile size (`ATT_BLOCK`),
    blocks count (`export_kernels_9b.py --blocks=8` → `kernels64.bin`) or cache layout must be
    checked against every one of these.

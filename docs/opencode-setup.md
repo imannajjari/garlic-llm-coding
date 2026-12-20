@@ -29,6 +29,7 @@ Example OpenCode provider config (`opencode.json`):
 
 **Context size.** The 9B reads 65536 tokens with the console's second memory
 block, 32768 without it (the 27B: 32768, or 8192 reduced without the block).
+The coding build reads 65536 without the second block (PLAN.md phase 1b).
 Always check `context_length` in `GET /v1/models` and size the client to it —
 messages, tool schemas and the reply share the window. A request that does not
 fit gets `400` with code `context_length_exceeded` and the numbers.
@@ -96,6 +97,9 @@ keep `slots=2` (the default) so both conversations also survive on disk.
 - `garlic_attn.txt` — long-context attention waves: `"0"` off, `"1 <waves>"`
   on with 8–4096 waves per dispatch; no file = on. The 9B's default is **72**
   (fastest in the console's sweep); other models 144 (doubled on PS4 Pro).
+  The word `noflush` after the waves skips the manual flush + L2 acquire between
+  the two dispatches — **measurement only**: chunk results may be stale, never
+  leave it on for real use.
 - `garlic_spec.txt` — speculative decoding: `"<kmax> <theta>"`. Defaults:
   kmax 2 (base) / 3 (Pro), theta 0.5. **kmax 0 disables** the MTP head's
   drafting (slower). This is the main generation-speed lever: up to 41 tokens/s

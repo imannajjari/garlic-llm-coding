@@ -22,7 +22,7 @@ OpenOrbis, uploaded with `--upload`.
 
 ### Speed bottleneck (confirmed diagnosis, from the console's own numbers: engine_attn.inc:16-20)
 - Long-context decode: ~2 ms **fixed cost per layer** (dispatch + `CS_PARTIAL_FLUSH` + L2 acquire +
-  merge, engine_attn.inc:168-174) → ×8 layers ≈ **~16 ms per token at every context length**.
+  merge, engine_attn.inc:176-194) → ×8 layers ≈ **~16 ms per token at every context length**.
 - Scan slope: ~0.63 µs/position/layer ≈ **~1% of console bandwidth** (IPC≈0.1; ~90% stalls).
   Root causes in `shaders/attn_long_body.h`:
   1. One wave per SIMD (ATTN_WAVES_9B=72) → every stall idles the SIMD.
@@ -66,7 +66,8 @@ Goal: `build_chat.py --coding` (new flag, e.g. `GARLIC_CODING` / `GARLIC_SLIM`):
       conversation file is ~0.6 GiB (state 50 MiB + ~8 KiB/position of cache), so the quota holds ~1 full 64K
       conversation; tune per console with /data/garlic_conv.txt rather than change the shipped defaults blindly.
 - [x] Reallocate freed RAM: `pc/budget_9b.py --coding` (BLOCK 4974 MiB, +746 free at 32K without the second
-      block, MTP head 251 MiB fits in the block's free memory via `spec_lend`; 64K needs the second block).
+      block, MTP head 251 MiB fits in the block's free memory via `spec_lend`; 64K in the engine block alone:
+      phase 1b below).
       `kernels64.bin` is built and shipped (`export_kernels_9b.py --blocks=8`, in chat/assets_9b, distinct from
       kernels.bin).
 - [x] Check `mem_param.c`: FLEX_MIB lowered to **128** for the coding build (`FLEX_MIB_CODING`, build_chat.py);
@@ -150,8 +151,9 @@ In order of impact/risk (all in `shaders/attn_long_body.h` + `attn_long.h` + `ch
   match) → 0.13.0 is the author's compiler; pin it for the export via the `GARLIC_TOOLCHAIN` override (the
   C build stays on 0.14.1). The phase-2-shader exports are ready and PC-verified (`console_attn` BIEN +
   `swar_groups` 72/0); their diff vs the shipped ones is exactly the phase-2 change: 16 `attn_tq*` kernels
-  substantive (LDS 4 608 → ≤15 872 B; `r2h6` 156 and `r3h4` 152 VGPRs — over 128 but occupancy-neutral per
-  the LDS/VGPR math, to confirm on the console). DONE (`3562101`): `kernels.bin`/`kernels64.bin`
+  substantive (LDS 4 608 → ≤15 872 B; `r2h6` 156 and `r3h4` 152 VGPRs vs the 1.21's 128 — over 128, so one
+  wave per SIMD instead of two; the 9B's default 72 waves are one per SIMD either way and stay fully resident,
+  but a dispatch above 72 waves loses residency — the console A/B decides). DONE (`3562101`): `kernels.bin`/`kernels64.bin`
   regenerated with the repo script + 0.13.0 — hashes byte-identical to the verified exports, console_attn
   BIEN + swar_groups 72/0 on the committed files; console A/B before any speed claim.
 - Acceptance criteria: on-console benchmark — tok/s at 1K/8K/14K/32K before and after. Target:
