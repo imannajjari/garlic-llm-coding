@@ -6,6 +6,8 @@ Run: python build_chat.py           -> build/chat/IV0000-PSAI00001_00-PS4LOCALAI
                                        no dictation, no voice, no Python: their RAM and GPU memory go to the model
                                        and the KV cache, and the API's state copies live in a buffer of their own
                                        (api_run.inc), with FLEX_MIB_CODING of flexible memory
+     python build_chat.py --kimi    -> "Garlic LLM Kimi" (PSAI00004): the coding build under its own title, for
+                                       the Kimi K3 distilled model (docs/finetune-9b.md); installs next to both
      python build_chat.py --27b     -> "Garlic LLM 27B" (PSAI00027): Ternary Bonsai 2.5 27B (chat/assets_27b,
                                        pc/convert_27b.py), without voice or dictation (GARLIC_27B), with
                                        FLEX_MIB_27B of flexible memory: everything else goes to the model
@@ -49,10 +51,11 @@ PKGDIR = OUT / "pkg"
 B27 = "--27b" in sys.argv
 DUAL = "--dual" in sys.argv
 CODING = "--coding" in sys.argv
+KIMI = "--kimi" in sys.argv
 if DUAL and (B27 or "--4b" in sys.argv):
     sys.exit("--dual is the package with the 9B and the 27B: not with --27b or --4b")
-if CODING and (B27 or DUAL or "--4b" in sys.argv):
-    sys.exit("--coding is the slim 9B for API use: not with --27b, --dual or --4b")
+if (CODING or KIMI) and (B27 or DUAL or "--4b" in sys.argv):
+    sys.exit("--coding/--kimi is the slim 9B for API use: not with --27b, --dual or --4b")
 if "--4b" in sys.argv:
     TITLE, VERSION, TITLE_ID, SUFFIX = "Garlic LLM 4B", "1.17", "PSAI00002", "02"
     REMOTE = "/data/pkg/Garlic-LLM-4B.pkg"
@@ -63,6 +66,10 @@ elif CODING:
     # the coding build: its own title, so it installs next to the 9B (change TITLE_ID/SUFFIX if 03 is taken)
     TITLE, VERSION, TITLE_ID, SUFFIX = "Garlic LLM coding", "1.22", "PSAI00003", "03"
     REMOTE = "/data/pkg/Garlic-LLM-coding.pkg"
+elif KIMI:
+    # the Kimi variant of the coding build: its own title, so it installs next to the coding app and the 9B
+    TITLE, VERSION, TITLE_ID, SUFFIX = "Garlic LLM Kimi", "1.22", "PSAI00004", "04"
+    REMOTE = "/data/pkg/Garlic-LLM-kimi.pkg"
 else:
     # the 9B alone is "Garlic LLM 9B"; the package with both, which takes its place under the same title ID, is the
     # plain "Garlic LLM": the home screen's name says which one is installed
@@ -75,6 +82,9 @@ if "--test" in sys.argv:
         TITLE_ID, SUFFIX, REMOTE = "PSAI00029", "29", "/data/pkg/Garlic-LLM-27B-test.pkg"
     if CODING:   # (and so the coding build's package is not overwritten by its test)
         TITLE_ID, SUFFIX, REMOTE = "PSAI00030", "30", "/data/pkg/Garlic-LLM-coding-test.pkg"
+    if KIMI:
+        TITLE_ID, SUFFIX, REMOTE = "PSAI00031", "31", "/data/pkg/Garlic-LLM-kimi-test.pkg"
+CODING = CODING or KIMI   # the Kimi variant IS the coding build (flex, slim assets, GARLIC_CODING); own title only
 FULL = "--full" in sys.argv
 # Flexible memory declared in the program (MiB), or None for the kernel's defaults (448 MiB flexible, no extended
 # memory). The 9B keeps the 448 MiB it always had: the dictation's weights (Parakeet or Nemotron, ~339 MiB), which
