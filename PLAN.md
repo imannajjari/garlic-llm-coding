@@ -34,7 +34,7 @@ OpenOrbis, uploaded with `--upload`.
 
 ---
 
-## Phase 0 — GitHub fork
+## Phase 0 — GitHub fork (done)
 - [x] `gh repo create imannajjari/garlic-llm-coding --public` created; push main + branch `coding-ready`.
 - [x] Work branch: `coding-ready`; commits per phase on that branch.
 
@@ -50,7 +50,7 @@ None of the 4 open PRs on `leonardo-alegria/garlic-llm` will be merged into the 
   huge conflicting diff and patch scripts; its MTP-in-own-block idea is already implemented better here via
   `spec_lend` + `spec_used` in the engine block's free memory.
 
-## Phase 1 — slim build (remove extra RAM/GPU)
+## Phase 1 — slim build (remove extra RAM/GPU) (done; committed `47ea89d`+`4942c2b`; compiled — both PKGs build)
 Goal: `build_chat.py --coding` (new flag, e.g. `GARLIC_CODING` / `GARLIC_SLIM`):
 - [x] Remove dictation/ASR: the coding build never calls `asr_start`/`t3_init` at boot and the dictation button
       toasts instead — the ~338 MiB flexible-RAM load is gone (main.c boot `#elif defined(GARLIC_CODING)`).
@@ -87,14 +87,16 @@ sized the head region as `mem_size − base` where base is an absolute GPU addre
 and spec_load's fits-check were defeated — could write a 251 MiB head past a nearly-full block); now
 `mem_size − off` with `eng.next = off + align(spec_used())`. Also: no R1 hint in the coding build, budget's coding
 voice row formatting.
-**Needs the console build** (the OpenOrbis toolchain is NOT on this machine — no compile test was possible here):
-compile + boot `python build_chat.py --coding`, watch the boot log for the api_scratch size line (flex risk above),
+**Compile status (2026-12-20)**: the toolchain is installed (Zig 0.14.1, OpenOrbis, .NET) and BOTH PKG builds
+compile (default 47.9 MB; coding 40.2 MB, slim assets; rebuilt with the phase-2 kernels). **Needs the console**:
+boot `python build_chat.py --coding`, watch the boot log for the api_scratch size line (flex risk above),
 "MTP head in the engine block's free memory" or its graceful fallback, `/v1/models` context_length, and a 64K
-conversation with the second block. The default 9B build was diff-reviewed to behave exactly as before, but has
-not been recompiled either.
+conversation with the second block. The default 9B build was diff-reviewed to behave exactly as before, and is
+now recompiled.
 
-## Phase 1b — 64K without the second memory block (implemented; needs console)
-Done on this branch (uncommitted, pending review):
+## Phase 1b — 64K without the second memory block (implemented `af36283`; compiled; needs console)
+Done on this branch (committed `af36283`; the review verdict was safe-to-commit and its two Low findings were
+fixed before the commit):
 - engine.c load_kernels: under `GARLIC_CODING`, kernels64.bin is taken with or without the second block (the other
   builds keep the `eng_ext_addr && eng_ext_size >= SPREAD_64K_MIB` gate exactly as it was). `/data/garlic_ctx.txt`
   still gates it: an explicit smaller request keeps kernels.bin and the smaller context.
@@ -117,7 +119,7 @@ log for "64K kernels: kernels64.bin", "coding: 64K of context in the engine bloc
 line, the MTP head's ~284 MiB (or its graceful fallback), and a conversation past 32K. Also re-check a console WITH
 the block: the spread path must still give 64K (unchanged).
 
-## Phase 2 — decode speed (attention kernels)
+## Phase 2 — decode speed (attention kernels) — 2.1/2.2 implemented `76f6402`, kernels regenerated `3562101`; console A/B pending
 In order of impact/risk (all in `shaders/attn_long_body.h` + `attn_long.h` + `chat/engine_attn.inc`):
 - [x] **2.1 Flush toggle (engine-side)** — implemented: `g_attn.flush` (default 1) + the word `noflush` in
       /data/garlic_attn.txt skips the manual `CS_PARTIAL_FLUSH` + L2 acquire between attn_long_go's two
@@ -179,7 +181,7 @@ Summary of the result:
 - **Suggested decision for the user: keep the 9B model; if quality is wanted, convert to a coding
   fine-tune in a later phase.**
 
-## Phase 4 — delivery
+## Phase 4 — delivery (blocked — no console access; the checklist lives in RESUME.md)
 - [ ] `python build_chat.py --coding --upload` and on-console test: `/v1/models`
       (context_length=65536), speed benchmark, real OpenCode test.
 - [ ] Final commit + push to the fork + change notes in README/PR.
