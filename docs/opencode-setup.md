@@ -133,6 +133,32 @@ decoding) is kept. Its voice/dictation buttons are inactive by design.
 | Voice/dictation buttons do nothing | Coding build (`--coding`): by design. |
 | Caches cold after console use | Chat/dictation/voice/Python on the console drop the in-memory caches; the disk cache still helps (item 2.3). |
 
+## 6. Benchmarking (pc/bench_api.py)
+
+`pc/bench_api.py` (stdlib only) is the A/B tool for kernel changes: one request, a compact
+table (label, prompt tokens, TTFT, decode tok/s, `cached_tokens`, total, finish), and
+`--json` appends every run as one line so later runs are compared by decode tok/s delta.
+TTFT **includes prefill**: nothing is sent until the prompt is read (even streamed), so for
+a 30K prompt it is minutes; decode tok/s is `usage.completion_tokens` over the time after
+the first token (exact, from the usage chunk; `--no-stream` has no decode split). 503
+`busy`/`model_loading` are retried per `Retry-After`; `--timeout` defaults to 1800 s.
+
+Phase 2, baseline vs a change to `/data/garlic_attn.txt` (same prompt both times, so the
+context length — and thus the decode rate — is comparable; `cached_tokens` shows whether a
+run reused the saved prefix):
+
+```bash
+# 1) "1 72" in /data/garlic_attn.txt, app restarted, then:
+python pc/bench_api.py --url http://192.168.1.5:8080/v1 --prompt-tokens 30000 \
+    --max-tokens 256 --repeat 3 --nothink --label "1 72" --json bench.json
+# 2) "1 72 noflush" written, app restarted, same command with --label "1 72 noflush":
+python pc/bench_api.py --url http://192.168.1.5:8080/v1 --prompt-tokens 30000 \
+    --max-tokens 256 --repeat 3 --nothink --label "1 72 noflush" --json bench.json
+```
+
+The second run prints the delta against the first. `--prompt-tokens` is an approximation
+(repeated word list); `usage.prompt_tokens` is exact. `--prompt-file` sends a fixed text.
+
 ## Sources
 
 - API on/off, address, key, endpoints, speeds: `README.md:19,31,129,141-144,159`; `chat/api.c:24,420`
@@ -147,3 +173,4 @@ decoding) is kept. Its voice/dictation buttons are inactive by design.
 - `garlic_attn.txt` (default 72 for 9B): `chat/engine_attn.inc:7-8,16-20,59-72`; `garlic_spec.txt` (`"<kmax> <theta>"`, kmax 0 = off): `chat/engine_spec.inc:201-217`; `garlic_think.txt` (64..4096): `chat/main.c:640-648`
 - `garlic_kv.txt` / `garlic_fast.txt` / `garlic_ctx.txt` / `garlic_convtest.txt` / `garlic_kvtest.txt`: `chat/engine_index.inc:75`; `chat/engine_t27.inc:60`; `chat/engine_spec.inc:45,170-185`; `chat/main.c:3079-3087,2683-2703,1102-1110`
 - Coding build (~339 MiB dictation weights freed, 376 MiB GPU tail to KV cache, MTP kept): `build_chat.py:5-8,80-93,110-111,120-122`; `chat/main.c:3073-3077`
+- Bench script schema (endpoints `chat/api.c:420,447,470`; request fields `chat/api_proto.c:795-892`; usage `chat/api_proto.c:584-600`; prefill silence `chat/api_run.inc:757,787-790,997-1015`; 503+Retry-After `chat/api.c:126-157,372-377`): `pc/bench_api.py` header
