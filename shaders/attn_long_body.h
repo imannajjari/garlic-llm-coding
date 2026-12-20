@@ -72,12 +72,12 @@ static inline __attribute__((always_inline)) void ATQ_BODY_FN(const uint NR, con
     // 2.3 — ATT_BLOCK 128 (shaders/attn.h, outside these files): two positions per lane (lane covers p0 + lane
     //   and p0 + 64 + lane), doubled prefetch sets and wt layout, the reduction and value loops reworked; halves
     //   the barriers and the fixed cost per position. LDS ~19 KiB at NV = 12 -> 3 waves per CU, and engine.c
-    //   sizes attn_part as part_seq / ATT_BLOCK (engine.c:639), assuming 64. Blocked: unverifiable without the
+    //   sizes attn_part as part_seq / ATT_BLOCK (engine.c:658-662), assuming 64. Blocked: unverifiable without the
     //   console compiler.
     // 2.4 — double-buffered prefetch between tiles (the next tile's K words in flight during this tile's
-    //   softmax): ~8 more VGPRs of pressure. After ql the NV = 12 kernels measure 152 VGPRs and the others
-    //   their 1.21 counts (zig 0.14.1 clang, shaders/chat_lab.cl), and occupancy is LDS-bound at 4 waves
-    //   per CU anyway — but the extra pressure risks a spill to scratch, which is not supported
+    //   softmax): ~8 more VGPRs of pressure. After ql the NV = 12 kernels measure 152-156 VGPRs (one wave
+    //   per SIMD) and the others stay within +/-8 of their 1.21 counts (zig 0.13.0, the committed kernels.bin,
+    //   pc/console_attn.py kernels) — but the extra pressure risks a spill to scratch, which is not supported
     //   (pc/gpu.py Kernel). Blocked until the console confirms.
     for (uint t = t0; t < t1; t++) {
         uint p0 = t * ATT_BLOCK, lp0 = p0 % ATQ_SQ, cnt = n_end - p0 < ATT_BLOCK ? n_end - p0 : ATT_BLOCK;

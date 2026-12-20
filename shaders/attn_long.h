@@ -45,9 +45,11 @@ typedef float atq_f4 __attribute__((ext_vector_type(4)));
 #define ATQ_UI(x) ((uint)__builtin_amdgcn_readfirstlane((int)(x)))
 // a scheduling barrier (s_sched_barrier, dropped from the code: it only guides the scheduler): the compiler
 // gathers the q reads of the (row, head) pairs of one group of dims into registers all at once (r3h4 went from
-// 124 to 160 VGPRs without it); one per pair keeps every kernel at its 1.21 VGPR count except the NV = 12
-// ones (r3h4 / r2h6: 152), whose occupancy the LDS caps at 4 waves per CU anyway (measured with zig 0.14.1
-// clang on shaders/chat_lab.cl; re-check with pc/console_attn.py).
+// 124 to 160 VGPRs without it); one per pair keeps the register growth small. Measured on the shipped binaries
+// (zig 0.13.0, pc/console_attn.py kernels): every attn_tq kernel is within +/-8 VGPRs of its 1.21 count
+// except the NV = 12 ones (r3h4 152, r2h6 156; the 1.21's were 128) — over 128, so one wave per SIMD instead
+// of two. The 9B's 72-wave dispatch is one wave per SIMD either way and stays fully resident; a dispatch above
+// 72 waves loses the second wave the 1.21 kernels allowed (23_r1h6 also crosses 3 -> 2 waves per SIMD, 84 -> 88).
 #define ATQ_SCHED() __builtin_amdgcn_sched_barrier(0)
 #else
 #define ATQ_UF(x) (x)
