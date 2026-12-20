@@ -20,7 +20,7 @@
 
 // group = ((chunk * n_kv + kv) * row groups + row group) * head groups + head group
 static inline __attribute__((always_inline)) void ATQ_BODY_FN(const uint NR, const uint NH, const uint KB,
-        const uint VB, local float* cb,
+        const uint VB, local float* cb, local float* ql,
         local float* wt, local float* red, local int* flag, global const float* restrict q, uint ldq,
         global const uint* restrict kcache, global const uchar* restrict vcache, global float* restrict part,
         global const float* restrict tq, uint pos, uint nrows, uint n_heads, uint n_kv, float scale, ulong split,
@@ -43,9 +43,22 @@ static inline __attribute__((always_inline)) void ATQ_BODY_FN(const uint NR, con
     const uint KW = ATQ_KW(KB), VBY = ATQ_VBY(VB);
     if (lane < 16) cb[lane] = tq[lane];                                   // k levels
     else if (lane < 32) cb[lane] = tq[ATQ_VLEV(KB, VB) + lane - 16];     // v levels
-    BARRIER();
     uint qo[ATQ_MAXV];                                  // q of row r0 + a, head h0 (rows past nrows: the last one)
     for (uint a = 0; a < NR; a++) qo[a] = ATQ_UI((r0 + (a < nr ? a : nr - 1)) * ldq + h0 * TQ_D);
+    // 2.2: q into LDS once per wave. The inner loop used to read q from global memory (a 16-byte load per row,
+    // head and 4 dims, at the same address in every lane: ~256 loads per tile per lane — the ~56 us/tile stall
+    // the scan slope shows at 32K); it now reads two 64-bit LDS vectors from ql, the same values in the same
+    // FMA order, so the scores are to the bit. Each lane loads its 4 dims (4 lane .. 4 lane + 3) of every
+    // (row, head) in one coalesced atq_f4 global load; the stores are four scalars because a 128-bit ds_write
+    // would take the wrong path on the PS4's GPU (pc/gpu.py compiles with -enable-ds128; ql is the first local
+    // in the kernels, so its atq_f2 reads are 8-byte aligned). The barrier below covers cb and ql together.
+    for (uint a = 0; a < NR; a++)
+        for (uint b = 0; b < NH; b++) {
+            atq_f4 qv = *(global const atq_f4*)(q + qo[a] + b * TQ_D + 4 * lane);
+            local float* dst = ql + (a * NH + b) * TQ_D + 4 * lane;
+            dst[0] = qv.x; dst[1] = qv.y; dst[2] = qv.z; dst[3] = qv.w;
+        }
+    BARRIER();
     // scores in natural units as attn_part_tq (q . k * scale * ks: scale = 1 / 16 is exact), base 2 only for the
     // difference to the max: one rounding at the size of a score, as there
 
@@ -55,6 +68,17 @@ static inline __attribute__((always_inline)) void ATQ_BODY_FN(const uint NR, con
         m[j] = -ATQ_BIG;
         for (uint d = 0; d < 4; d++) o[j][d] = 0.0f;
     }
+    // Not implemented (RESUME.md phase 2), design sketches only:
+    // 2.3 — ATT_BLOCK 128 (shaders/attn.h, outside these files): two positions per lane (lane covers p0 + lane
+    //   and p0 + 64 + lane), doubled prefetch sets and wt layout, the reduction and value loops reworked; halves
+    //   the barriers and the fixed cost per position. LDS ~19 KiB at NV = 12 -> 3 waves per CU, and engine.c
+    //   sizes attn_part as part_seq / ATT_BLOCK (engine.c:639), assuming 64. Blocked: unverifiable without the
+    //   console compiler.
+    // 2.4 — double-buffered prefetch between tiles (the next tile's K words in flight during this tile's
+    //   softmax): ~8 more VGPRs of pressure. After ql the NV = 12 kernels measure 152 VGPRs and the others
+    //   their 1.21 counts (zig 0.14.1 clang, shaders/chat_lab.cl), and occupancy is LDS-bound at 4 waves
+    //   per CU anyway — but the extra pressure risks a spill to scratch, which is not supported
+    //   (pc/gpu.py Kernel). Blocked until the console confirms.
     for (uint t = t0; t < t1; t++) {
         uint p0 = t * ATT_BLOCK, lp0 = p0 % ATQ_SQ, cnt = n_end - p0 < ATT_BLOCK ? n_end - p0 : ATT_BLOCK;
         global const uint* kc = (global const uint*)ATQ_BLK(kcache, p0);
@@ -62,10 +86,11 @@ static inline __attribute__((always_inline)) void ATQ_BODY_FN(const uint NR, con
         uint pl = lane < cnt ? lane : cnt - 1, p = p0 + lane;
 
         // scores (lane = position): dims in order, four at a time; the words of 8 indices requested four ahead.
-        // q of those 4 dims in scalar registers (16-byte loads): the loop is not unrolled so that the compiler
-        // does not gather the q of more dims at once (it would spill them). As in attn_part_tq, each block of 64
-        // dims is summed on its own, times ks * scale, and the four added in order (scale = 1 / 16 is exact, so
-        // these are attn_part_tq's scores to the bit).
+        // q of those 4 dims from LDS (two 64-bit reads; the values and the order are the 16-byte global loads'
+        // of 1.21): the loop is still not unrolled so that the compiler does not gather the q of more dims at
+        // once (it would spill them). As in attn_part_tq, each block of 64 dims is summed on its own, times
+        // ks * scale, and the four added in order (scale = 1 / 16 is exact, so these are attn_part_tq's scores
+        // to the bit).
         global const float* ksc = (global const float*)(kc + (ulong)n_kv * KW * ATQ_SQ);
         global const float* vsc = (global const float*)(vc + (ulong)ATQ_SQ * n_kv * VBY);
         float ks = ksc[(ulong)kv * ATQ_SQ + lp0 + pl] * scale;
@@ -94,12 +119,15 @@ static inline __attribute__((always_inline)) void ATQ_BODY_FN(const uint NR, con
                             uint d0 = KDW * (i + k) + 4 * hf;
                             for (uint a = 0; a < NR; a++)
                                 for (uint b = 0; b < NH; b++) {
-                                    atq_f4 qv = *(global const atq_f4*)(q + qo[a] + b * TQ_D + d0);
-                                    float acc = bs[a * NH + b];
-                                    acc += qv.x * kf[0];
-                                    acc += qv.y * kf[1];
-                                    acc += qv.z * kf[2];
-                                    acc += qv.w * kf[3];
+                                    ATQ_SCHED();   // keep the q reads of one pair from being gathered with the next
+                                    local const float* qp = ql + (a * NH + b) * TQ_D + d0;   // d0 a multiple of 4
+                                    atq_f2 q0 = *(local const atq_f2*)qp;                    // (two 64-bit LDS
+                                    atq_f2 q1 = *(local const atq_f2*)(qp + 2);              // reads, not the
+                                    float acc = bs[a * NH + b];                              // 16-byte global
+                                    acc += q0.x * kf[0];                                     // load of 1.21:
+                                    acc += q0.y * kf[1];                                     // same values, same
+                                    acc += q1.x * kf[2];                                     // order, bit-identical)
+                                    acc += q1.y * kf[3];
                                     bs[a * NH + b] = acc;
                                 }
                         }
@@ -129,12 +157,15 @@ static inline __attribute__((always_inline)) void ATQ_BODY_FN(const uint NR, con
                             uint d0 = 32 * ch + 4 * gr;
                             for (uint a = 0; a < NR; a++)
                                 for (uint b = 0; b < NH; b++) {
-                                    atq_f4 qv = *(global const atq_f4*)(q + qo[a] + b * TQ_D + d0);
-                                    float acc = bs[a * NH + b];
-                                    acc += qv.x * kf[0];
-                                    acc += qv.y * kf[1];
-                                    acc += qv.z * kf[2];
-                                    acc += qv.w * kf[3];
+                                    ATQ_SCHED();   // keep the q reads of one pair from being gathered with the next
+                                    local const float* qp = ql + (a * NH + b) * TQ_D + d0;   // d0 a multiple of 4
+                                    atq_f2 q0 = *(local const atq_f2*)qp;                    // (two 64-bit LDS
+                                    atq_f2 q1 = *(local const atq_f2*)(qp + 2);              // reads, not the
+                                    float acc = bs[a * NH + b];                              // 16-byte global
+                                    acc += q0.x * kf[0];                                     // load of 1.21:
+                                    acc += q0.y * kf[1];                                     // same values, same
+                                    acc += q1.x * kf[2];                                     // order, bit-identical)
+                                    acc += q1.y * kf[3];
                                     bs[a * NH + b] = acc;
                                 }
                         }

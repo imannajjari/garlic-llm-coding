@@ -5,7 +5,8 @@
 // must do it as before (attn_part_tq + attn_combine_tq per row): a kernels.bin without these kernels, a cache that
 // is not TurboQuant, or /data/garlic_attn.txt starting with 0.
 // /data/garlic_attn.txt (read once, for measurements): "0" off; "1 <waves>" on, aiming at <waves> waves per
-// dispatch (default ATTN_WAVES; the 9B's ATTN_WAVES_9B); no file: on.
+// dispatch (default ATTN_WAVES; the 9B's ATTN_WAVES_9B); the word "noflush" after the waves skips the manual
+// flush + L2 acquire between the two dispatches of attn_long_go (measurement only: see there); no file: on.
 // Smaller caches (3-bit k and v, or 2-bit k and 3-bit v): an engine that allocates one calls attn_long_format() with
 // the bits and the GPU address of the 72 words of pc/turboquant.py table_words_kv, and writes the cache with
 // attn_long_qk() instead of qk_rope_cache_tq; attn_long() then takes the kernels of that format.
@@ -23,6 +24,8 @@ enum { AK_R1H4, AK_R2H4, AK_R3H4, AK_R1H6, AK_R2H6, AK_R3H3, AK_N };
 
 static struct {
     int ready, on, fmt;                // fmt: 0 4-bit k and v, 1 3-bit, 2 2-bit k and 3-bit v
+    int flush;                         // 0 ("noflush" in /data/garlic_attn.txt): attn_long_go skips the manual
+                                       // flush + L2 acquire between its two dispatches (measurement only)
     uint32_t waves;
     uint64_t tab;                      // the table of the smaller formats (0: e->tq_tab)
     const GpuKernel *k[3][AK_N], *qk[3], *merge;
@@ -36,6 +39,7 @@ static void attn_long_init(Engine* e) {
     static const char* qkw[3] = {"qk_rope_cache_tqw_rows", "qk_rope_cache_tq33w_rows", "qk_rope_cache_tq23w_rows"};
     static const char* suf[AK_N] = {"r1h4", "r2h4", "r3h4", "r1h6", "r2h6", "r3h3"};
     g_attn.ready = 1;
+    g_attn.flush = 1;   // the safe default (the manual flush + acquire of attn_long_go); "noflush" turns it off
     for (int i = 0; i < e->nk; i++) {
         const char* n = e->k[i].name;
         const GpuKernel* k = &e->k[i];
@@ -62,16 +66,20 @@ static void attn_long_init(Engine* e) {
     size_t sz;
     char* f = (char*)read_file("/data/garlic_attn.txt", &sz);
     if (f && sz) {
-        char b[32];
+        char b[64];                       // 64, not 32: "1 4096 noflush" and room to type more
         size_t m = sz < sizeof(b) - 1 ? sz : sizeof(b) - 1;
         memcpy(b, f, m);
         b[m] = 0;
         unsigned w = 0;
         if (b[0] == '0') g_attn.on = 0;
-        else if (sscanf(b, "%*u %u", &w) == 1 && w >= 8 && w <= 4096) g_attn.waves = w;
+        else {
+            if (sscanf(b, "%*u %u", &w) == 1 && w >= 8 && w <= 4096) g_attn.waves = w;
+            if (strstr(b, "noflush")) g_attn.flush = 0;
+        }
     }
     free(f);
-    if (g_attn.on) say("attention: long-context kernels, %u waves per dispatch", (unsigned)g_attn.waves);
+    if (g_attn.on) say("attention: long-context kernels, %u waves per dispatch%s", (unsigned)g_attn.waves,
+                       g_attn.flush ? "" : ", noflush (measurement only; stale chunk results possible)");
     else say("attention: the kernels of 1.21 (attn_part_tq + attn_combine_tq)");
 }
 
@@ -169,9 +177,21 @@ static int attn_long_go(Engine* e, const GpuKernel* const* K, int windowed, uint
     // the flush every dispatch ends with, the merge read some chunks' results stale once waves did 3 tiles or more and
     // ended together (logits off by up to 15, different from run to run; a second merge read the same); with this,
     // equal to the 1.21 attention within rounding at every number of waves, the same from run to run.
-    pkt3(e, 0x46, 1, 0);   // EVENT_WRITE CS_PARTIAL_FLUSH
-    put(e, EV_CS_PARTIAL_FLUSH);
-    acquire(e, COHER_L2_TCL1_KCACHE);
+    //
+    // Phase 2.1: "noflush" in /data/garlic_attn.txt skips this pair to measure what it costs (~2 ms per layer,
+    // ~16 ms per token over the 9B's 8 attention layers). The in-kernel alternative (an atomic counter per chunk;
+    // the last wave to reach it does the merge) was rejected: gfx6 has no store -> atomic ordering (a plain store
+    // of a chunk's result is not guaranteed to reach L2 before the atomic add that counts it), the only atomic
+    // precedent in the tree is RELAXED (shaders/tern.h T_ATOMIC_INC, __atomic_fetch_add ... __ATOMIC_RELAXED,
+    // where only the count matters, never the order of what it counts), and the race measured above proves the
+    // chunk writes are not ordered across waves until the L2 sweep. Making the merge poll a counter would cost
+    // more than the flush it replaces. With noflush the merge may read stale chunk results (the note above);
+    // this is a measurement toggle, the default stays the safe one.
+    if (g_attn.flush) {
+        pkt3(e, 0x46, 1, 0);   // EVENT_WRITE CS_PARTIAL_FLUSH
+        put(e, EV_CS_PARTIAL_FLUSH);
+        acquire(e, COHER_L2_TCL1_KCACHE);
+    }
     dispatch(e, g_attn.merge, args(e, "ppupuu", e->attn_part, out, ldo, tab, e->n_heads, nch), n * e->n_heads, 256);
     return 1;
 }

@@ -119,19 +119,37 @@ the block: the spread path must still give 64K (unchanged).
 
 ## Phase 2 — decode speed (attention kernels)
 In order of impact/risk (all in `shaders/attn_long_body.h` + `attn_long.h` + `chat/engine_attn.inc`):
-- [ ] **2.1 Remove the per-layer global flush+sweep**: per-chunk atomic counter (the last wave to
-      reach a chunk does the merge) or fuse the merge. Expected: **~-16 ms per token at every
-      context length**. Lowest-risk win.
-- [ ] **2.2 q into LDS once per wave** (removes ~256 loads per tile).
-- [ ] **2.3 128-position tiles** (`ATT_BLOCK`) → halves barriers/fixed cost per position.
-- [ ] **2.4 Deeper prefetch / double-buffering between tiles** (cover DRAM latency with the next
-      tile's softmax).
+- [x] **2.1 Flush toggle (engine-side)** — implemented: `g_attn.flush` (default 1) + the word `noflush` in
+      /data/garlic_attn.txt skips the manual `CS_PARTIAL_FLUSH` + L2 acquire between attn_long_go's two
+      dispatches (~2 ms/layer, ~16 ms/token). The per-chunk atomic counter was REJECTED after analysis:
+      gfx6 has no store→atomic ordering, the tree's only atomic precedent is RELAXED, and the 1.21 race
+      proves chunk writes are unordered until the L2 sweep. **Measurement toggle only** — the default stays
+      the safe one; ship noflush only if the console A/B shows logits stay correct.
+- [x] **2.2 q into LDS once per wave** — implemented: `local float ql[NR*NH*TQ_D]`, one coalesced atq_f4
+      load per lane before the tile loop, one BARRIER covers cb+ql, inner loops read two atq_f2 LDS vectors
+      (same values, same FMA order → bit-identical); `ATQ_MAXV` 16→12 (max NV is 12) keeps the largest kernel
+      at 15 796 B LDS = exactly 4 waves/CU; `ATQ_SCHED()` (sched_barrier, no-op off-AMDGCN) holds the VGPR
+      counts. Numerics gate PASSED on this PC (Intel OpenCL vs float64): attn_tq_test 542/542, worst
+      relative error 1.73e-05 vs the old path's 2.57e-05; attn64_9b_test result in the commit message.
+      Needs console: occupancy/VGPR confirmation (pc/console_attn.py) and the ql-alignment caveat.
+- [ ] **2.3 128-position tiles** (`ATT_BLOCK`) — BLOCKED: structural body rewrite (2 positions/lane),
+      ATT_BLOCK lives in shaders/attn.h outside the kernels, engine.c sizes attn_part for 64, LDS ~19 KiB at
+      NV=12 → 3 waves/CU; unverifiable without the console compiler. Design sketch in attn_long_body.h.
+- [ ] **2.4 Deeper prefetch / double-buffering** — SKIPPED: ~8 more VGPRs risks the spill (unsupported on
+      the PS4 runtime); occupancy is LDS-bound at 4 waves/CU anyway.
 - [ ] **2.5 (optional, quality decision) fp16x2 packed FMA** — breaks the "to the bit" numbers.
 - [ ] **2.6 (optional, product decision) windowed attention for the 9B** using the existing
       `attn_tqw_*` kernels → scan cost becomes constant over `win`. Quality loss at long context;
       flag-gated only.
+- **Export blocker (pre-existing, must be resolved before shipping phase 2):** `swar_mv8_w4_r2_o5`
+  (shaders/swar8.h) needs 116 bytes of scratch with zig 0.14.1 → pc/export_kernels_9b.py raises
+  (gpu.py: the runtime passes zeros for the private segment; spills unsupported). Options: another zig
+  version for the export only / reduce swar8.h pressure / runtime scratch support. Re-exporting regenerates
+  ALL kernels → full re-verification (OpenCL tests + gcn_emu + console A/B) before shipping.
 - Acceptance criteria: on-console benchmark — tok/s at 1K/8K/14K/32K before and after. Target:
-  32K from ~5 → **13-20 tok/s**, 8K → **25+**.
+  32K from ~5 → **13-20 tok/s**, 8K → **25+**. Honest estimate after 2.1+2.2: 2.1 alone ≈8% at 32K;
+  the jump needs 2.2's stall removal confirmed on the real GPU (the ~0.63 µs/position/layer scan slope was
+  only partially attacked; 2.3/2.4 hold the rest of the headroom).
 
 ## Phase 3 — replacement model (agent research: DONE)
 Summary of the result:

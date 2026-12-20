@@ -6,9 +6,10 @@
 //   - one wave (64 threads: BARRIER is only a fence) per kv head, chunk of `tpc` tiles of 64 positions, and group
 //     of NR rows x NH q heads of that kv head: each index of K and V becomes its level once for all NR * NH vectors
 //     (the rows of a verification or of a prompt batch, the q heads that share the kv head);
-//   - scores: lane = position, the 256 dims in order, q from scalar registers (the same in every lane), so a level
-//     feeds NR * NH multiply-adds with no LDS read of q; the K words requested four ahead; each block of 64 dims
-//     summed on its own as in attn_part_tq (its scores to the bit);
+//   - scores: lane = position, the 256 dims in order; q in LDS, loaded once per wave (2.2: the inner loop reads
+//     two 64-bit vectors per row, head and 4 dims instead of a 16-byte global load at the same address in every
+//     lane — the same values in the same order, so the scores are to the bit); the K words requested four ahead;
+//     each block of 64 dims summed on its own as in attn_part_tq (its scores to the bit);
 //   - softmax online over the chunk. The running max m (one per vector, in a scalar register) only moves when a
 //     score passes it by more than 5.5, so exp(score - m) <= 245 and most tiles need no reduction across lanes.
 //     The sum of the weights is kept a quarter per lane: lane 4 j + k adds positions 16 k .. 16 k + 15 of vector j;
@@ -22,7 +23,13 @@
 
 #define ATTN_TQ_GQA_MAX 6                   // q heads per kv head these kernels take (the 27B's 6; a
                                             // shader file that includes attn_tq.h may test it)
-#define ATQ_MAXV 16                         // vectors per wave at most (NR * NH)
+#define ATQ_MAXV 12                         // vectors per wave at most (NR * NH): the most is r3h4 / r2h6 = 12.
+                                            // With ql (q in LDS, attn_long_body.h) the largest kernel takes
+                                            // 12 * 256 * 4 + (32 + 12) * 4 + 12 * 64 * 4 + 64 * 4 + 4 = 15 796 B
+                                            // of LDS -> 4 waves per CU at 64 KiB a CU, so the 9B's 72 waves are
+                                            // all resident; ATQ_MAXV 16 would take 20 932 B -> 3 waves per CU,
+                                            // an occupancy regression (the loops bound at NV = NR * NH, so the
+                                            // change costs no VGPRs either way).
 #define ATQ_BIG 1.0e30f
 #ifdef ATQ_SLACK_OVERRIDE
 #define ATQ_SLACK ATQ_SLACK_OVERRIDE
@@ -36,9 +43,16 @@ typedef float atq_f4 __attribute__((ext_vector_type(4)));
 #ifdef __AMDGCN__
 #define ATQ_UF(x) __builtin_bit_cast(float, __builtin_amdgcn_readfirstlane(__builtin_bit_cast(int, (x))))
 #define ATQ_UI(x) ((uint)__builtin_amdgcn_readfirstlane((int)(x)))
+// a scheduling barrier (s_sched_barrier, dropped from the code: it only guides the scheduler): the compiler
+// gathers the q reads of the (row, head) pairs of one group of dims into registers all at once (r3h4 went from
+// 124 to 160 VGPRs without it); one per pair keeps every kernel at its 1.21 VGPR count except the NV = 12
+// ones (r3h4 / r2h6: 152), whose occupancy the LDS caps at 4 waves per CU anyway (measured with zig 0.14.1
+// clang on shaders/chat_lab.cl; re-check with pc/console_attn.py).
+#define ATQ_SCHED() __builtin_amdgcn_sched_barrier(0)
 #else
 #define ATQ_UF(x) (x)
 #define ATQ_UI(x) (x)
+#define ATQ_SCHED() ((void)0)
 #endif
 #ifdef __AMDGCN__
 #define ATQ_EXP2(x) __builtin_exp2f(x)       // v_exp_f32, as exp_ in common.h
@@ -110,11 +124,12 @@ static inline float atq_wmax(local float* red, float x) {
         global const float* restrict q, uint ldq, global const uint* restrict kcache,                                \
         global const uchar* restrict vcache, global float* restrict part, global const float* restrict tq, uint pos, \
         uint nrows, uint n_heads, uint n_kv, float scale, ulong split, uint tpc, uint nch) {                         \
+        local float ql[NR * NH * TQ_D];      /* q of this wave's rows x heads, loaded once (attn_long_body.h) */     \
         local float cb[32 + ATQ_MAXV];      /* k, v levels, then the rescale factors */                              \
         local float wt[ATQ_MAXV * ATT_BLOCK];                                                                        \
         local float red[ATT_BLOCK];                                                                                  \
         local int flag[1];                                                                                           \
-        atq_body(NR, NH, KB, VB, cb, wt, red, flag, q, ldq, kcache, vcache, part, tq, pos, nrows, n_heads, n_kv,     \
+        atq_body(NR, NH, KB, VB, cb, ql, wt, red, flag, q, ldq, kcache, vcache, part, tq, pos, nrows, n_heads, n_kv,  \
                  scale, split, tpc, nch);                                                                            \
     }
 // 4-bit k and v (attn_tq.h's cache)
@@ -142,11 +157,12 @@ ATQ_KERNEL(attn_tq23_r3h3, 3, 3, 2, 3)
         global const float* restrict q, uint ldq, global const uint* restrict kcache,                                \
         global const uchar* restrict vcache, global float* restrict part, global const float* restrict tq, uint pos, \
         uint nrows, uint n_heads, uint n_kv, float scale, ulong split, uint tpc, uint nch, uint seq, uint win) {     \
+        local float ql[NR * NH * TQ_D];      /* q of this wave's rows x heads, loaded once (attn_long_body.h) */     \
         local float cb[32 + ATQ_MAXV];                                                                               \
         local float wt[ATQ_MAXV * ATT_BLOCK];                                                                        \
         local float red[ATT_BLOCK];                                                                                  \
         local int flag[1];                                                                                           \
-        atq_body_w(NR, NH, KB, VB, cb, wt, red, flag, q, ldq, kcache, vcache, part, tq, pos, nrows, n_heads, n_kv,   \
+        atq_body_w(NR, NH, KB, VB, cb, ql, wt, red, flag, q, ldq, kcache, vcache, part, tq, pos, nrows, n_heads, n_kv, \
                    scale, split, tpc, nch, seq, win);                                                                \
     }
 ATQ_KERNEL_W(attn_tqw_r1h6, 1, 6, 4, 4)
