@@ -64,11 +64,11 @@ elif B27:
     REMOTE = "/data/pkg/Garlic-LLM-27B.pkg"
 elif CODING:
     # the coding build: its own title, so it installs next to the 9B (change TITLE_ID/SUFFIX if 03 is taken)
-    TITLE, VERSION, TITLE_ID, SUFFIX = "Garlic LLM coding", "1.22", "PSAI00003", "03"
+    TITLE, VERSION, TITLE_ID, SUFFIX = "Garlic LLM coding", "1.23", "PSAI00003", "03"
     REMOTE = "/data/pkg/Garlic-LLM-coding.pkg"
 elif KIMI:
     # the Kimi variant of the coding build: its own title, so it installs next to the coding app and the 9B
-    TITLE, VERSION, TITLE_ID, SUFFIX = "Garlic LLM Kimi", "1.22", "PSAI00004", "04"
+    TITLE, VERSION, TITLE_ID, SUFFIX = "Garlic LLM Kimi", "1.23", "PSAI00004", "04"
     REMOTE = "/data/pkg/Garlic-LLM-kimi.pkg"
 else:
     # the 9B alone is "Garlic LLM 9B"; the package with both, which takes its place under the same title ID, is the
