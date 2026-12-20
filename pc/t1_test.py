@@ -159,7 +159,11 @@ def main():
     for exact in (True, False):
         case(pc, "pc", rng, 1000, 1024, 8, exact=exact)
         case(pc, "pc", rng, 777, 2560, 4, mv="t1_mv_p4_w4", exact=exact)
-    case(pc, "pc", rng, 3000, 5120, 8, mv="t1_mv_p8_w8", waves=8, k=16)
+    if pc.d.dev.max_work_group_size >= 64 * 8:   # (t1_mv_p8_w8 needs 512 threads in one workgroup)
+        case(pc, "pc", rng, 3000, 5120, 8, mv="t1_mv_p8_w8", waves=8, k=16)
+    else:
+        print(f"  skip t1_mv_p8_w8 on the PC: 512 threads > this device's limit "
+              f"{pc.d.dev.max_work_group_size} (compiled only)")
     select_case(pc, "pc", rng, 100000, 4096)
     select_case(pc, "pc", rng, 100000, 100)
     if "--no-emu" not in sys.argv:

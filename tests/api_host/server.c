@@ -118,6 +118,11 @@ static int engine_state_copy(void* e, uint64_t buf, int save) {
 }
 static void engine_reset(void* e) { (void)e; }
 
+// (as main.c gives them, its non-coding side: the dictation's work memory; here eng.asr's room, and the mock's
+// engine_state_copy ignores the address)
+#define API_SCRATCH eng.asr.ws_begin
+#define API_SCRATCH_OK() (eng.asr.ws_end && eng.asr.ws_end - eng.asr.ws_begin >= engine_state_size(&eng))
+
 // The 9B's second saved state and its conversation on the disk are the console engine's: not in this server (no
 // pin_cap, no cache bytes per position, so api_run.inc never asks for them)
 static int engine_pin_save(void* e, int n) {

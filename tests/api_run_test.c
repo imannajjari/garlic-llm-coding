@@ -511,6 +511,10 @@ static void engine_logprobs_end(MockEngine* e, char* line, int size) {
     lp_end_wire = wire_n, lp_end_done = strstr(wire, "data: [DONE]") != NULL;
     snprintf(line, size, "mock");
 }
+// (as main.c gives them, its non-coding side: the dictation's work memory, eng.asr's; the tests set ws_begin/ws_end
+// to say whether there is room for the API's state)
+#define API_SCRATCH eng.asr.ws_begin
+#define API_SCRATCH_OK() (eng.asr.ws_end && eng.asr.ws_end - eng.asr.ws_begin >= engine_state_size(&eng))
 
 // Allocations of api_proto.c and api_run.inc: the fail_alloc_at-th one fails (0: none)
 static int fail_alloc_at, alloc_n;

@@ -251,6 +251,10 @@ def lut_run(d, name, packed, pats, xin, sc_bytes, srow, dx, M, K, split, acc=0, 
 def twin_case(d, name, M, K, rng, splits):
     """name against twin_of(name) on the same random data: y as uint32, for each split, and acc = 1."""
     info, ref = parse(name), twin_of(name)
+    if 64 * parse(ref)["waves"] > d.dev.max_work_group_size:   # (the engine's kernel is w8: devices under 512
+        print(f"  skip {name} = {ref}: it needs {64 * parse(ref)['waves']} threads, over this device's limit "
+              f"{d.dev.max_work_group_size}")                   # cannot run it in one workgroup)
+        return
     nt = info["nt"]
     E, cbw = {"cb6": (64, 6), "t13": (81, 13)}[info["fmt"]]
     pats = tern.codebook_example(rng) if E == 64 else tern.patterns_t7()
