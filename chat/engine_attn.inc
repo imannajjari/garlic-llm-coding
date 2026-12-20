@@ -14,7 +14,7 @@
 // cache in blocks of `seq` positions, or a ring of `seq` positions (split 0), and rows that see only the last `win`
 // keys (win 0: all of them). Any of the three formats; GQA 6.
 
-#define ATTN_WAVES 144   // two waves on each of the 72 SIMDs of a base PS4 (the 3-row kernel takes 126 VGPRs)
+#define ATTN_WAVES 144   // two waves on each of the 72 SIMDs of a base PS4 (the 3-row kernel takes 128 VGPRs)
 // The 9B: one wave per SIMD. On the console's sweep of 36 to 432 waves it was the fastest (a row's attention in
 // 10.91 ms at position 14000 against 12.23 with 144, 7.26 against 7.96 at 8190). The chunks are twice as long, so a
 // result's last bits are not those of 144 waves (the same sums in another order).
