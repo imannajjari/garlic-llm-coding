@@ -37,6 +37,12 @@ OpenOrbis, uploaded with `--upload`.
 ## Phase 0 — GitHub fork (done)
 - [x] `gh repo create imannajjari/garlic-llm-coding --public` created; push main + branch `coding-ready`.
 - [x] Work branch: `coding-ready`; commits per phase on that branch.
+- [x] Rebased onto upstream 1.23 (`6b7dee7`, 2026-12-20): 23 commits replayed, 2 conflicts resolved in the
+      main session — `chat/api_run.inc` (single copy: 1.23's tip-aware structure kept, the question's copy
+      from API_SCRATCH, the in-memory tip falls back to disk in coding) and `tests/api_run_test.c` (keep both).
+      Force-pushed to `coding/coding-ready`; the pre-rebase tip `657aaff` is saved on `coding-ready-backup`.
+      coding/kimi VERSION fixed to 1.23 (`32b3f4b`) — the rebase had left them at 1.22 while upstream bumped
+      only the default build.
 
 ### Upstream PRs (survey, Dec 2026)
 None of the 4 open PRs on `leonardo-alegria/garlic-llm` will be merged into the fork:
@@ -182,11 +188,19 @@ Summary of the result:
   — test with `variant_27b.py --check`; QSA may not fit the converter's dense/window assumptions.
 - **Suggested decision for the user: keep the 9B model; if quality is wanted, convert to a coding
   fine-tune in a later phase.**
+- **Status (2026-12-20):** `build_chat.py --kimi` exists — the coding build under its own title "Garlic LLM
+  Kimi" (PSAI00004/04, test PSAI00031), installing next to the coding app and the 9B without conflicting.
+  The candidate's Modal convert awaits the user's token; the converted weights (stock names, identical shapes)
+  then go through `build_chat.py --kimi --full` into the third PKG. The drop-in alternative (models folder on
+  /data, no PKG rebuild) is documented in docs/finetune-9b.md.
 
 ## Phase 4 — delivery (blocked — no console access; the checklist lives in RESUME.md)
 - [ ] `python build_chat.py --coding --upload` and on-console test: `/v1/models`
       (context_length=65536), speed benchmark, real OpenCode test.
-- [ ] Final commit + push to the fork + change notes in README/PR.
+- [x] Final commit + push to the fork (`32b3f4b` on `coding-ready`) + change notes in the README's fork note.
+- [x] PC-buildable PKGs built (2026-12-20): default slim = the update for the installed app (PSAI00001,
+      47.9 MB, reuses the /data weights), coding slim (PSAI00003, 40.3 MB), stock full with the weights
+      inside (4.9 GB). The Kimi full PKG awaits the convert.
 
 ## Risks
 - Numerical kernel changes (2.5) break quality — flag-gate only.

@@ -41,6 +41,12 @@ phase 3 ranked this as the best low-effort quality upgrade.
    FTPs it to `/data/garlic/models/<name>/`. The app offers the folder at start
    and the user picks it (chat/main.c:2596-2653, chat/models.h:3-11). **No app
    rebuild is needed** — this is the drop-in path.
+5. **Ship — two routes.** The upload above is the drop-in route: no PKG rebuild, the folder is
+   picked at start. The other route gives the fine-tune its own app: put the converted weights under
+   the stock names (`qwen3.5-9b-q4s.bin` + `qwen3.5-9b-mtp.bin`) in `models/` and run
+   `python build_chat.py --kimi --full` — the coding build under the title "Garlic LLM Kimi"
+   (PSAI00004/04), installing next to the coding app and the 9B without conflicting with either,
+   weights inside (/app0/models), 64K context, no voice/dictation/Python.
 
 ## 2. What the app reads from the files (why shapes are locked)
 
@@ -166,7 +172,8 @@ candidates — **verify each dataset's license before use** *(unverified)*.
 4. Acceptance bar: which coding prompts must the variant pass on console before
    it becomes the default build?
 5. Ship as a models-folder variant (no PKG rebuild, picked at start) or replace
-   the built-in model in a future PKG?
+   the built-in model in a future PKG? (`--kimi` adds the third route: the fine-tune in
+   its own PKG title, no conflict — section 1 step 5.)
 
 ## 8. Estimates vs verified
 
