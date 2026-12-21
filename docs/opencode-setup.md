@@ -22,7 +22,7 @@ Example OpenCode provider config (`opencode.json`):
 { "provider": { "garlic": {
     "npm": "@ai-sdk/openai-compatible",
     "name": "Garlic (PS4)",
-    "options": { "baseURL": "http://192.168.1.5:8080/v1" },
+    "options": { "baseURL": "http://192.168.1.5:8080/v1", "headerTimeout": 2400000 },
     "models": { "Qwen3.5-9B": { "name": "Qwen3.5-9B (PS4)" } }
 } } }
 ```
@@ -42,6 +42,20 @@ request/read timeouts well above that (tens of minutes), or the client gives up
 mid-prefill. The console's log shows each prompt's tokens, kept tokens and
 seconds; the controller's ○ stops a long read or reply (the client gets what
 was written, `finish_reason: "length"`).
+
+**OpenCode's knobs — measured.** OpenCode gives a request `headerTimeout`
+milliseconds to produce its first response header; the default is **300000 (5
+min)**, a timed-out request is retried **up to three times**, and then the
+session goes idle-failed. Because reading is silent, that default kills every
+cold prefill over ≈20K tokens (5 min at ≈62–70 tok/s): measured 2026-12-21, a
+~24K-token agent request (system + tools + file reads) died at exactly 300.08 s,
+three attempts over — the console stayed busy ~20 min while `GET /health`
+answered in 0.1 s throughout. The app never crashed; the client gave up.
+`chunkTimeout` (default 900000 — 15 min between streamed chunks) never binds at
+≈41 tok/s decode; leave `timeout` (whole request) unset. **40 min (`2400000`, in
+the example above)** covers the worst cold read — the full 64K window from
+scratch, ≈25–30 min on a PS4. Current V2-style configs spell the same knob
+`settings.headerTimeout`.
 
 **Answer sizing.** `max_tokens` counts the *answer only* — reasoning tokens do
 not count toward it, and `usage.completion_tokens_details.reasoning_tokens`
@@ -128,7 +142,7 @@ decoding) is kept. Its voice/dictation buttons are inactive by design.
 | Symptom | Cause / fix |
 |---|---|
 | First request takes many minutes | Cold caches: prefill runs at ≈62 tok/s (estimated) — 30K ≈ 8 min, 60K ≈ 23 min. Later turns read only new tokens (check `cached_tokens`). |
-| Client times out with no data | Prompt reading sends nothing until it finishes, even streamed. Raise client timeouts above the prefill time. |
+| Client times out with no data | Prompt reading sends nothing until it finishes, even streamed. Raise the client's header timeout above the prefill time — OpenCode: `headerTimeout` (§1; the 5 min default covers ≈20K cold tokens). |
 | `503` code `busy` | Queue full (8 requests / 8 MiB of bodies). Retry after `Retry-After`. |
 | `400` code `context_length_exceeded` | Client sized above `context_length` from `/v1/models`. Remember tool schemas count toward the window. |
 | `413` | Request body over 1 MiB. Trim history/tools. |
@@ -189,6 +203,7 @@ proves the client's code paths, not the PS4's speed.
 - API on/off, address, key, endpoints, speeds: `README.md:19,31,129,141-144,159`; `chat/api.c:24,420`
 - Model names, `context_length` in `/v1/models`, dual-package switch: `chat/main.c:48,3134`; `chat/api.c:90-92,447-451`; `README.md:149`
 - Context sizes, prefill times (30K ≈ 8 min, 60K ≈ 23 min), `API_IDS`: `README.md:142`; `chat/api_run.inc:53-56`
+- OpenCode timeout knobs (`headerTimeout` default 300000 ms, `chunkTimeout` 900000 ms, whole-request `timeout` unset; retry ×3 then idle-failed): opencode.ai's config JSON schema (`ProviderConfig.options`; V2 `Config.Provider.Settings`); the 300.08 s ×3 failure measured 2026-12-21 against a live console (~24K-token request, `/health` ok throughout)
 - Queue 8, 8 MiB body budget (2 MiB lean), `503 busy` + `Retry-After: 5`, `/health` busy/waiting: `chat/api.c:47-51,126-156,201-212,363-377`; `README.md:143`; 1 MiB body limit: `chat/api_proto.h:35`
 - `max_tokens` counts the answer only, `/think` `/no_think`, `enable_thinking`, `reasoning_content`: `chat/api_run.inc:11-16,709-718`; `README.md:151`
 - Snap cache and its invalidation: `chat/api_run.inc:25-30,529-566`; `chat/main.c:687,706,1653,2105,2282`
